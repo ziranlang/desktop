@@ -1,0 +1,591 @@
+#define _GNU_SOURCE 1
+#include "commands.h"
+#include "services.h"
+#include "../namespace/path-codec.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <gio/gdesktopappinfo.h>
+#include <gtk/gtk.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+enum { ARTWORK_LIMIT = 64 * 1024 * 1024, HANDLER_LIMIT = 512, VOLUME_LIMIT = 256 };
+
+typedef struct {
+  ZxRuntime *runtime;
+  int root;
+  GVolumeMonitor *monitor;
+  unsigned revision;
+  GHashTable *images;
+  int base, serial;
+  size_t allocated;
+} Desktop;
+
+static void put(ZxRuntime *r, ZxValue result, const char *key, ZxValue value) {
+  zx_set(r, result, zx_utf8(r, key), value);
+}
+
+static ZxValue status(ZxRuntime *r, const char *error, const char *message) {
+  ZxValue result = zx_object(r, NULL, NULL, 0);
+  put(r, result, "ok", zx_boolean(!error));
+  if (error) {
+    put(r, result, "error", zx_utf8(r, error));
+    put(r, result, "message", zx_utf8(r, message));
+  }
+  return result;
+}
+
+static ZxValue io_error(ZxRuntime *r, int code) {
+  const char *name = "io";
+  if (code == EINVAL || code == ENAMETOOLONG) {
+    name = "invalid";
+  }
+  if (code == EACCES || code == EPERM || code == ELOOP || code == ENOTDIR) {
+    name = "denied";
+  }
+  if (code == ENOENT) {
+    name = "missing";
+  }
+  return status(r, name, g_strerror(code));
+}
+
+static ZxValue gio_error(ZxRuntime *r, GError *error) {
+  const char *code = "io";
+  if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED)) {
+    code = "unsupported";
+  }
+  if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED)) {
+    code = "denied";
+  }
+  if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    code = "cancelled";
+  }
+  if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+    code = "missing";
+  }
+  ZxValue result = status(r, code, error ? error->message : "Desktop operation failed");
+  g_clear_error(&error);
+  return result;
+}
+
+static char *checked_text(ZxRuntime *r, ZxValue value, size_t limit) {
+  if (value.type != ZX_STRING || !value.heap->length || value.heap->length > limit) {
+    return NULL;
+  }
+  size_t size;
+  char *text = zx_to_utf8_bytes(r, value, &size);
+  if (size > limit || memchr(text, 0, size)) {
+    free(text);
+    return NULL;
+  }
+  return text;
+}
+
+static gboolean toolkit(void) {
+  if (gdk_display_get_default()) {
+    return TRUE;
+  }
+  static gboolean attempted;
+  if (attempted) {
+    return FALSE;
+  }
+  attempted = TRUE;
+  gtk_disable_setlocale();
+  return gtk_init_check(NULL, NULL);
+}
+
+static ZxValue handler(ZxRuntime *r, GAppInfo *app) {
+  ZxValue item = zx_object(r, NULL, NULL, 0);
+  put(r, item, "id", zx_utf8(r, g_app_info_get_id(app)));
+  put(r, item, "name", zx_utf8(r, g_app_info_get_display_name(app)));
+  return item;
+}
+
+static ZxValue handlers(ZxRuntime *r, const char *mime, gboolean link) {
+  GList *apps = g_app_info_get_all_for_type(mime);
+  GAppInfo *def = g_app_info_get_default_for_type(mime, link);
+  const char *id = def ? g_app_info_get_id(def) : NULL;
+  ZxValue result = status(r, NULL, NULL);
+  ZxValue list = zx_array(r, NULL, 0);
+  size_t n = 0;
+  for (GList *it = apps; it; it = it->next) {
+    GAppInfo *app = it->data;
+    if (!g_app_info_get_id(app) || (link && !g_app_info_supports_uris(app))) {
+      continue;
+    }
+    if (n == HANDLER_LIMIT) {
+      break;
+    }
+    zx_set(r, list, zx_number(n++), handler(r, app));
+  }
+  put(r, result, "mime", zx_utf8(r, mime));
+  put(r, result, "defaultHandler", zx_utf8(r, id ? id : ""));
+  put(r, result, "handlers", list);
+  g_clear_object(&def);
+  g_list_free_full(apps, g_object_unref);
+  return result;
+}
+
+static ZxValue choose(ZxRuntime *r, const char *mime) {
+  if (!toolkit()) {
+    return status(r, "unavailable", "No application chooser display");
+  }
+  GtkWidget *dialog =
+      gtk_app_chooser_dialog_new_for_content_type(NULL, GTK_DIALOG_MODAL, mime);
+  int response = gtk_dialog_run(GTK_DIALOG(dialog));
+  GAppInfo *app = response == GTK_RESPONSE_OK
+                      ? gtk_app_chooser_get_app_info(GTK_APP_CHOOSER(dialog))
+                      : NULL;
+  gtk_widget_destroy(dialog);
+  if (!app) {
+    return status(r, "cancelled", "No application selected");
+  }
+  ZxValue result;
+  if (g_app_info_get_id(app)) {
+    result = status(r, NULL, NULL);
+    put(r, result, "handler", handler(r, app));
+  } else {
+    result = status(r, "unsupported", "The selected application has no desktop ID");
+  }
+  g_object_unref(app);
+  return result;
+}
+
+static ZxValue application(ZxRuntime *r, DesktopCommand op, const char *mime,
+                           const char *location, gboolean link, ZxValue option) {
+  if (op == DESKTOP_HANDLERS) {
+    return handlers(r, mime, link);
+  }
+  if (op == DESKTOP_CHOOSE) {
+    return choose(r, mime);
+  }
+  GAppInfo *app = NULL;
+  if (option.type == ZX_VOID && op == DESKTOP_OPEN) {
+    app = g_app_info_get_default_for_type(mime, link);
+  } else {
+    char *id = checked_text(r, option, 255);
+    if (!id || strchr(id, '/') || !g_str_has_suffix(id, ".desktop")) {
+      free(id);
+      return status(r, "invalid", "Expected a desktop application ID");
+    }
+    app = G_APP_INFO(g_desktop_app_info_new(id));
+    free(id);
+  }
+  if (!app) {
+    return status(r, "missing", "No matching desktop application");
+  }
+  GError *error = NULL;
+  gboolean ok;
+  if (link && !g_app_info_supports_uris(app)) {
+    g_object_unref(app);
+    return status(r, "unsupported", "The application cannot open links");
+  }
+  if (op == DESKTOP_SET_DEFAULT) {
+    ok = g_app_info_set_as_default_for_type(app, mime, &error);
+  } else if (link) {
+    GList urls = {.data = (void *)location};
+    ok = g_app_info_launch_uris(app, &urls, NULL, &error);
+  } else {
+    GFile *file = g_file_new_for_path(location);
+    GList files = {.data = file};
+    ok = g_app_info_launch(app, &files, NULL, &error);
+    g_object_unref(file);
+  }
+  g_object_unref(app);
+  return ok ? status(r, NULL, NULL) : gio_error(r, error);
+}
+
+static ZxValue open_link(ZxRuntime *r, DesktopCommand op, ZxValue location,
+                         ZxValue option) {
+  char *uri = checked_text(r, location, 8192);
+  GUri *parsed = uri ? g_uri_parse(uri, G_URI_FLAGS_NONE, NULL) : NULL;
+  const char *scheme = parsed ? g_uri_get_scheme(parsed) : NULL;
+  gboolean web = scheme && (!strcmp(scheme, "https") || !strcmp(scheme, "http")) &&
+                 g_uri_get_host(parsed) && *g_uri_get_host(parsed);
+  gboolean mail = scheme && !strcmp(scheme, "mailto") && *g_uri_get_path(parsed);
+  ZxValue result;
+  if (!(web || mail) || strpbrk(uri, "\r\n\t ")) {
+    result = status(r, "unsupported", "Expected a web or mail link");
+  } else {
+    char *mime = g_strconcat("x-scheme-handler/", scheme, NULL);
+    result = application(r, op, mime, uri, TRUE, option);
+    g_free(mime);
+  }
+  if (parsed) {
+    g_uri_unref(parsed);
+  }
+  free(uri);
+  return result;
+}
+
+/* Only generated standalone hosts bind their own compiled image. A generic
+ * runner would need its original image, configuration and embedding argv. */
+__attribute__((weak)) void zx_native_bind(ZxRuntime *);
+
+static gboolean standalone(ZxRuntime *r) {
+  return zx_native_bind && r->program.view >= 0 && !getenv("ZIRAN_EMBED_PARENT") &&
+         access("/proc/self/exe", X_OK) == 0;
+}
+
+static ZxValue new_window(ZxRuntime *r, ZxValue location, int fd) {
+  if (!standalone(r) || !toolkit()) {
+    return status(r, "unsupported", "This runner cannot reopen a standalone window");
+  }
+  struct stat st;
+  if (fstat(fd, &st) < 0) {
+    return io_error(r, errno);
+  }
+  if (!S_ISDIR(st.st_mode)) {
+    return status(r, "invalid", "A new window requires a directory");
+  }
+  char *path = zx_to_utf8_bytes(r, location, NULL);
+  char *argv[] = {"/proc/self/exe", "--location", path, NULL};
+  GError *error = NULL;
+  gboolean ok =
+      g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, &error);
+  free(path);
+  return ok ? status(r, NULL, NULL) : gio_error(r, error);
+}
+
+/* Keep the directory in its own argument, including shell metacharacters. */
+static ZxValue terminal(ZxRuntime *r, char *path) {
+  if (!toolkit()) {
+    return status(r, "unavailable", "No Terminal display");
+  }
+  char *program = g_find_program_in_path("terminal");
+  if (!program) {
+    return status(r, "unavailable", "Terminal is not installed");
+  }
+  char *args[] = {program, "--working-directory", path, NULL};
+  GError *error = NULL;
+  gboolean ok =
+      g_spawn_async(NULL, args, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, &error);
+  g_free(program);
+  return ok ? status(r, NULL, NULL) : gio_error(r, error);
+}
+
+static int load_image(void *data, int id, const unsigned char **bytes, size_t *length,
+                      const char **mime, int *edge) {
+  Desktop *desktop = data;
+  GBytes *image = g_hash_table_lookup(desktop->images, GINT_TO_POINTER(id));
+  if (!image) {
+    return 0;
+  }
+  *bytes = g_bytes_get_data(image, length);
+  *mime = "image/png";
+  *edge = 0;
+  return 1;
+}
+
+static ZxValue release_image(Desktop *desktop, ZxValue handle) {
+  ZxRuntime *r = desktop->runtime;
+  if (handle.type != ZX_NUMBER || !(handle.number > desktop->base &&
+                                    handle.number <= desktop->base + desktop->serial &&
+                                    handle.number == (int)handle.number)) {
+    return status(r, "invalid", "Invalid image handle");
+  }
+  gpointer key = GINT_TO_POINTER((int)handle.number);
+  GBytes *image = g_hash_table_lookup(desktop->images, key);
+  if (!image) {
+    return status(r, "missing", "Artwork already released");
+  }
+  desktop->allocated -= g_bytes_get_size(image);
+  g_hash_table_remove(desktop->images, key);
+  return status(r, NULL, NULL);
+}
+
+static ZxValue store_image(Desktop *desktop, GdkPixbuf *pixels) {
+  ZxRuntime *r = desktop->runtime;
+  char *bytes = NULL;
+  size_t length = 0;
+  GError *error = NULL;
+  gboolean ok = gdk_pixbuf_save_to_buffer(pixels, &bytes, &length, "png", &error, NULL);
+  g_object_unref(pixels);
+  if (!ok) {
+    return gio_error(r, error);
+  }
+  if (length > ARTWORK_LIMIT - desktop->allocated ||
+      desktop->serial >= ZX_IMAGE_SPAN - 1 ||
+      g_hash_table_size(desktop->images) >= 4096) {
+    g_free(bytes);
+    return status(r, "limit", "Release unused desktop artwork");
+  }
+  if (!desktop->serial) {
+    desktop->base = zx_image_provider(r, load_image, NULL, desktop);
+  }
+  int id = desktop->base + ++desktop->serial;
+  desktop->allocated += length;
+  g_hash_table_insert(desktop->images, GINT_TO_POINTER(id),
+                      g_bytes_new_take(bytes, length));
+  ZxValue result = status(r, NULL, NULL);
+  put(r, result, "image", zx_number(id));
+  return result;
+}
+
+static ZxValue icon(Desktop *desktop, const char *mime, int size) {
+  if (!toolkit()) {
+    return status(desktop->runtime, "unavailable", "No system icon theme display");
+  }
+  GIcon *name = g_content_type_get_icon(mime);
+  GtkIconInfo *info = gtk_icon_theme_lookup_by_gicon(gtk_icon_theme_get_default(), name,
+                                                     size, GTK_ICON_LOOKUP_FORCE_SIZE);
+  g_object_unref(name);
+  if (!info) {
+    return status(desktop->runtime, "missing",
+                  "The system icon theme has no matching icon");
+  }
+  GError *error = NULL;
+  GdkPixbuf *pixels = gtk_icon_info_load_icon(info, &error);
+  g_object_unref(info);
+  return pixels ? store_image(desktop, pixels) : gio_error(desktop->runtime, error);
+}
+
+static ZxValue thumbnail(Desktop *desktop, int fd, const struct stat *st, int size) {
+  ZxRuntime *r = desktop->runtime;
+  if (!S_ISREG(st->st_mode)) {
+    return status(r, "unsupported", "Thumbnails require a regular file");
+  }
+  if (st->st_size > 32 * 1024 * 1024) {
+    return status(r, "limit", "Image exceeds thumbnail input limit");
+  }
+  char path[64];
+  snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+  int width = 0, height = 0;
+  GdkPixbufFormat *format = gdk_pixbuf_get_file_info(path, &width, &height);
+  if (!format) {
+    return status(r, "unsupported", "No image decoder for this file");
+  }
+  if (width <= 0 || height <= 0 || (gint64)width * height > 32000000) {
+    return status(r, "limit", "Excessive image dimensions");
+  }
+  GError *error = NULL;
+  GdkPixbuf *pixels = gdk_pixbuf_new_from_file_at_scale(path, size, size, TRUE, &error);
+  if (!pixels) {
+    return gio_error(r, error);
+  }
+  GdkPixbuf *oriented = gdk_pixbuf_apply_embedded_orientation(pixels);
+  g_object_unref(pixels);
+  return store_image(desktop, oriented);
+}
+
+static void mount_event(GVolumeMonitor *monitor, GMount *mount, gpointer data) {
+  (void)monitor;
+  (void)mount;
+  Desktop *desktop = data;
+  desktop->revision++;
+}
+
+static int append_volume(Desktop *desktop, ZxValue list, const char *path,
+                         const char *name, gboolean removable) {
+  int fd = fs_open_rooted(desktop->root, path);
+  if (fd < 0) {
+    return 0;
+  }
+  struct statvfs stats;
+  int ok = fstatvfs(fd, &stats) == 0;
+  close(fd);
+  if (!ok) {
+    return 0;
+  }
+  ZxRuntime *r = desktop->runtime;
+  ZxValue item = zx_object(r, NULL, NULL, 0);
+  put(r, item, "path", fs_display(r, path));
+  put(r, item, "name", zx_utf8(r, name));
+  put(r, item, "size", zx_number((double)stats.f_blocks * stats.f_frsize));
+  put(r, item, "free", zx_number((double)stats.f_bavail * stats.f_frsize));
+  put(r, item, "removable", zx_boolean(removable));
+  zx_set(r, list, zx_number(list.heap->length), item);
+  return 1;
+}
+
+static ZxValue volumes(Desktop *desktop, const char *root) {
+  ZxRuntime *r = desktop->runtime;
+  if (!desktop->monitor) {
+    desktop->monitor = g_volume_monitor_get();
+    g_signal_connect(desktop->monitor, "mount-added", G_CALLBACK(mount_event), desktop);
+    g_signal_connect(desktop->monitor, "mount-removed", G_CALLBACK(mount_event),
+                     desktop);
+    g_signal_connect(desktop->monitor, "mount-changed", G_CALLBACK(mount_event),
+                     desktop);
+  }
+  for (int i = 0; i < 16 && g_main_context_pending(NULL); i++) {
+    g_main_context_iteration(NULL, FALSE);
+  }
+  ZxValue list = zx_array(r, NULL, 0);
+  if (!append_volume(desktop, list, "/", "/", FALSE)) {
+    return io_error(r, errno);
+  }
+  GList *mounts = g_volume_monitor_get_mounts(desktop->monitor);
+  GFile *base = g_file_new_for_path(root);
+  for (GList *it = mounts; it && list.heap->length < VOLUME_LIMIT; it = it->next) {
+    GMount *mount = it->data;
+    GFile *folder = g_mount_get_root(mount);
+    char *relative = g_file_get_relative_path(base, folder);
+    if (relative && *relative && strlen(relative) < ZX_FS_PATH_CAPACITY - 1 &&
+        !g_mount_is_shadowed(mount)) {
+      char *path = g_strconcat("/", relative, NULL);
+      char *name = g_mount_get_name(mount);
+      GDrive *drive = g_mount_get_drive(mount);
+      append_volume(desktop, list, path, name, drive && g_drive_is_removable(drive));
+      g_clear_object(&drive);
+      g_free(name);
+      g_free(path);
+    }
+    g_free(relative);
+    g_object_unref(folder);
+  }
+  g_object_unref(base);
+  g_list_free_full(mounts, g_object_unref);
+  ZxValue result = status(r, NULL, NULL);
+  put(r, result, "volumes", list);
+  put(r, result, "revision", zx_number(desktop->revision));
+  return result;
+}
+
+static ZxValue file_request(Desktop *desktop, int fd, const char *path,
+                            DesktopCommand op, ZxValue option) {
+  ZxRuntime *r = desktop->runtime;
+  struct stat st;
+  if (fstat(fd, &st) < 0) {
+    return io_error(r, errno);
+  }
+  if (op == DESKTOP_TERMINAL) {
+    if (!S_ISDIR(st.st_mode) || !g_utf8_validate(path, -1, NULL)) {
+      return status(r, "invalid", "Terminal requires a UTF-8 directory path");
+    }
+    return terminal(r, (char *)path);
+  }
+  if (op == DESKTOP_THUMBNAIL) {
+    return thumbnail(desktop, fd, &st, (int)option.number);
+  }
+  char *mime;
+  if (S_ISDIR(st.st_mode)) {
+    mime = g_strdup("inode/directory");
+  } else {
+    unsigned char prefix[4096];
+    ssize_t count = pread(fd, prefix, sizeof prefix, 0);
+    if (count < 0) {
+      return io_error(r, errno);
+    }
+    mime = g_content_type_guess(path, prefix, (gsize)count, NULL);
+  }
+  ZxValue result = op == DESKTOP_ICON ? icon(desktop, mime, (int)option.number)
+                                      : application(r, op, mime, path, FALSE, option);
+  g_free(mime);
+  return result;
+}
+
+static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
+  Desktop *desktop = state;
+  if (request.type != ZX_ARRAY || request.heap->length != 5) {
+    return zx_void();
+  }
+  const ZxValue *args = request.heap->items;
+  if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
+      args[1].type != ZX_NUMBER ||
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_WINDOW &&
+        args[1].number == (int)args[1].number) ||
+      args[3].type != ZX_BOOLEAN) {
+    return zx_void();
+  }
+  DesktopCommand op = (DesktopCommand)args[1].number;
+  ZxValue location = args[2], option = args[4];
+  if (op == DESKTOP_CAPABILITIES) {
+    int flags = DESKTOP_LINKS;
+    if (toolkit()) {
+      flags |= DESKTOP_DIALOG;
+    }
+    if (desktop->root >= 0) {
+      flags |= DESKTOP_FILES | DESKTOP_MOUNTS | DESKTOP_PREVIEWS;
+      if (flags & DESKTOP_DIALOG) {
+        flags |= DESKTOP_ICONS;
+        if (standalone(r)) {
+          flags |= DESKTOP_NEW_WINDOW;
+        }
+        char *program = g_find_program_in_path("terminal");
+        if (program) {
+          flags |= DESKTOP_SHELL;
+        }
+        g_free(program);
+      }
+    }
+    return zx_number(flags);
+  }
+  if (op == DESKTOP_RELEASE) {
+    return release_image(desktop, option);
+  }
+  if (args[3].number) {
+    if (op < DESKTOP_HANDLERS || op > DESKTOP_CHOOSE) {
+      return status(r, "invalid", "Unexpected URI");
+    }
+    return open_link(r, op, location, option);
+  }
+  if (desktop->root < 0) {
+    return status(r, "unavailable", "No configured namespace root");
+  }
+  if ((op == DESKTOP_ICON || op == DESKTOP_THUMBNAIL) &&
+      (option.type != ZX_NUMBER ||
+       !(option.number >= 1 && option.number <= DESKTOP_MAX_SIZE &&
+         option.number == (int)option.number))) {
+    return status(r, "invalid", "Invalid artwork size");
+  }
+  char proc[64], root[ZX_FS_PATH_CAPACITY];
+  snprintf(proc, sizeof proc, "/proc/self/fd/%d", desktop->root);
+  ssize_t length = readlink(proc, root, sizeof root);
+  if (length < 0 || length >= (ssize_t)sizeof root) {
+    return io_error(r, length < 0 ? errno : ENAMETOOLONG);
+  }
+  root[length] = 0;
+  if (op == DESKTOP_VOLUMES) {
+    return volumes(desktop, root);
+  }
+  char path[ZX_FS_PATH_CAPACITY];
+  int error = fs_decode(r, location, path);
+  if (error) {
+    return io_error(r, error);
+  }
+  int fd = fs_open_rooted(desktop->root, path);
+  if (fd < 0) {
+    return io_error(r, errno);
+  }
+  if (op == DESKTOP_WINDOW) {
+    ZxValue response = new_window(r, location, fd);
+    close(fd);
+    return response;
+  }
+  char *absolute = g_build_filename(root, path, NULL);
+  ZxValue result = file_request(desktop, fd, absolute, op, option);
+  g_free(absolute);
+  close(fd);
+  return result;
+}
+
+static void dispose(void *data) {
+  Desktop *desktop = data;
+  if (desktop->root >= 0) {
+    close(desktop->root);
+  }
+  if (desktop->monitor) {
+    g_signal_handlers_disconnect_by_data(desktop->monitor, desktop);
+    g_object_unref(desktop->monitor);
+  }
+  if (desktop->serial) {
+    zx_image_provider_close(desktop->runtime, desktop);
+  }
+  g_hash_table_unref(desktop->images);
+  g_free(desktop);
+}
+
+void zx_desktop_prepare(ZxRuntime *r, void *platform) {
+  (void)platform;
+  Desktop *desktop = g_new0(Desktop, 1);
+  desktop->runtime = r;
+  const char *root = getenv("ZX_NAMESPACE_ROOT");
+  desktop->root =
+      root && *root ? open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+  desktop->images = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL,
+                                          (GDestroyNotify)g_bytes_unref);
+  desktop->revision = 1;
+  zx_register_value_service(r, "desktop", call, desktop, dispose);
+}

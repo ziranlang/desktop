@@ -1,0 +1,211 @@
+#include "commands.h"
+#include <ziran_value.h>
+
+static zx_value failure(const char *code, const char *message) {
+  zx_value reply = zxv_object();
+  zxv_set(reply, zxv_string("ok"), zxv_boolean(0));
+  zxv_set(reply, zxv_string("error"), zxv_string(code));
+  zxv_set(reply, zxv_string("message"), zxv_string(message));
+  return reply;
+}
+
+static int object(zx_value value) {
+  return zxv_equal(zxv_typeof(value), zxv_string("object")) &&
+         !zxv_equal(value, zxv_null()) && !zxv_is_array(value);
+}
+
+static int text(zx_value value, int max) {
+  return zxv_is_string(value) && zxv_length(value) > 0 && zxv_length(value) <= max &&
+         zxv_as_number(zxv_method1(value, "indexOf", zxv_char(0))) < 0;
+}
+
+static zx_value capabilities(zx_value flags) {
+  int bits = zxv_is_number(flags) ? (int)zxv_as_number(flags) : 0;
+  zx_value result = zxv_object();
+  zxv_set(result, zxv_string("ok"), zxv_boolean(1));
+  zxv_set(result, zxv_string("handlers"), zxv_boolean((bits & DESKTOP_FILES) != 0));
+  zxv_set(result, zxv_string("choose"), zxv_boolean((bits & DESKTOP_DIALOG) != 0));
+  zxv_set(result, zxv_string("icons"), zxv_boolean((bits & DESKTOP_ICONS) != 0));
+  zxv_set(result, zxv_string("thumbnails"),
+          zxv_boolean((bits & DESKTOP_PREVIEWS) != 0));
+  zxv_set(result, zxv_string("terminal"), zxv_boolean((bits & DESKTOP_SHELL) != 0));
+  zxv_set(result, zxv_string("volumes"), zxv_boolean((bits & DESKTOP_MOUNTS) != 0));
+  zxv_set(result, zxv_string("links"), zxv_boolean((bits & DESKTOP_LINKS) != 0));
+  zxv_set(result, zxv_string("newWindow"),
+          zxv_boolean((bits & DESKTOP_NEW_WINDOW) != 0));
+  return result;
+}
+
+static int operation(zx_value op) {
+  if (zxv_equal(op, zxv_string("capabilities"))) {
+    return DESKTOP_CAPABILITIES;
+  }
+  if (zxv_equal(op, zxv_string("handlers"))) {
+    return DESKTOP_HANDLERS;
+  }
+  if (zxv_equal(op, zxv_string("open"))) {
+    return DESKTOP_OPEN;
+  }
+  if (zxv_equal(op, zxv_string("setDefault"))) {
+    return DESKTOP_SET_DEFAULT;
+  }
+  if (zxv_equal(op, zxv_string("choose"))) {
+    return DESKTOP_CHOOSE;
+  }
+  if (zxv_equal(op, zxv_string("terminal"))) {
+    return DESKTOP_TERMINAL;
+  }
+  if (zxv_equal(op, zxv_string("volumes"))) {
+    return DESKTOP_VOLUMES;
+  }
+  if (zxv_equal(op, zxv_string("icon"))) {
+    return DESKTOP_ICON;
+  }
+  if (zxv_equal(op, zxv_string("thumbnail"))) {
+    return DESKTOP_THUMBNAIL;
+  }
+  if (zxv_equal(op, zxv_string("release"))) {
+    return DESKTOP_RELEASE;
+  }
+  if (zxv_equal(op, zxv_string("newWindow"))) {
+    return DESKTOP_WINDOW;
+  }
+  return -1;
+}
+
+static int handler(zx_value item) {
+  return object(item) && text(zxv_get(item, zxv_string("id")), 255) &&
+         zxv_is_string(zxv_get(item, zxv_string("name")));
+}
+
+static int valid_list(zx_value list, int volumes) {
+  if (!zxv_is_array(list) || zxv_length(list) > (volumes ? 256 : 512)) {
+    return 0;
+  }
+  for (int i = 0; i < zxv_length(list); i++) {
+    zx_value item = zxv_get(list, zxv_number(i));
+    if (volumes) {
+      if (!object(item)) {
+        return 0;
+      }
+      zx_value path = zxv_get(item, zxv_string("path"));
+      zx_value removable = zxv_get(item, zxv_string("removable"));
+      if (!text(path, 16383) || zxv_char_code(path, 0) != '/' ||
+          !zxv_is_string(zxv_get(item, zxv_string("name"))) ||
+          !zxv_is_number(zxv_get(item, zxv_string("size"))) ||
+          !zxv_is_number(zxv_get(item, zxv_string("free"))) ||
+          (!zxv_equal(removable, zxv_boolean(1)) &&
+           !zxv_equal(removable, zxv_boolean(0)))) {
+        return 0;
+      }
+    } else if (!handler(item)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+zx_value desktop_request(zx_value request) {
+  if (!object(request)) {
+    return failure("invalid", "Expected a desktop request");
+  }
+  int op = operation(zxv_get(request, zxv_string("op")));
+  if (op < 0) {
+    return failure("invalid", "Unknown desktop operation");
+  }
+  zx_value path = zxv_get(request, zxv_string("path"));
+  zx_value uri = zxv_get(request, zxv_string("uri"));
+  zx_value option = zxv_undefined();
+  int link = !zxv_equal(uri, zxv_undefined());
+  if (op == DESKTOP_RELEASE) {
+    zx_value image = zxv_get(request, zxv_string("image"));
+    if (!object(image)) {
+      return failure("invalid", "Expected an image handle");
+    }
+    option = zxv_get(image, zxv_string("__ziranImage"));
+    if (!zxv_is_number(option)) {
+      return failure("invalid", "Expected an image handle");
+    }
+  } else if (op != DESKTOP_CAPABILITIES && op != DESKTOP_VOLUMES) {
+    if (link) {
+      if (op < DESKTOP_HANDLERS || op > DESKTOP_CHOOSE ||
+          !zxv_equal(path, zxv_undefined()) || !text(uri, 8192)) {
+        return failure("invalid", "Expected one desktop location");
+      }
+    } else if (!text(path, 16383) || zxv_char_code(path, 0) != '/') {
+      return failure("invalid", "Expected an absolute namespace path");
+    }
+    if (op == DESKTOP_ICON || op == DESKTOP_THUMBNAIL) {
+      option = zxv_get(request, zxv_string("size"));
+      if (!zxv_is_number(option)) {
+        return failure("invalid", "Missing artwork size");
+      }
+      double size = zxv_as_number(option);
+      if (!(size >= 1 && size <= DESKTOP_MAX_SIZE && size == (int)size)) {
+        return failure("invalid", "Invalid artwork size");
+      }
+    } else if (op == DESKTOP_OPEN || op == DESKTOP_SET_DEFAULT) {
+      option = zxv_get(request, zxv_string("handler"));
+      if ((op == DESKTOP_SET_DEFAULT || !zxv_equal(option, zxv_undefined())) &&
+          !text(option, 255)) {
+        return failure("invalid", "Invalid handler ID");
+      }
+    }
+  }
+  zx_value message = zxv_array();
+  zxv_set(message, zxv_number(0), zxv_number(DESKTOP_VERSION));
+  zxv_set(message, zxv_number(1), zxv_number(op));
+  zxv_set(message, zxv_number(2), link ? uri : path);
+  zxv_set(message, zxv_number(3), zxv_boolean(link));
+  zxv_set(message, zxv_number(4), option);
+  zx_value reply = zxv_call1(zxv_value_service("desktop"), message);
+  if (op == DESKTOP_CAPABILITIES) {
+    return capabilities(reply);
+  }
+  if (zxv_equal(reply, zxv_undefined())) {
+    return failure("unsupported", "Desktop integration is not supported on this host");
+  }
+  if (!object(reply)) {
+    return failure("protocol", "Invalid desktop response");
+  }
+  zx_value ok = zxv_get(reply, zxv_string("ok"));
+  if (zxv_equal(ok, zxv_boolean(0)) &&
+      zxv_is_string(zxv_get(reply, zxv_string("error"))) &&
+      zxv_is_string(zxv_get(reply, zxv_string("message")))) {
+    return reply;
+  }
+  if (!zxv_equal(ok, zxv_boolean(1))) {
+    return failure("protocol", "Missing desktop status");
+  }
+  if (op == DESKTOP_HANDLERS &&
+      (!text(zxv_get(reply, zxv_string("mime")), 255) ||
+       !zxv_is_string(zxv_get(reply, zxv_string("defaultHandler"))) ||
+       !valid_list(zxv_get(reply, zxv_string("handlers")), 0))) {
+    return failure("protocol", "Invalid application list");
+  }
+  if (op == DESKTOP_CHOOSE && !handler(zxv_get(reply, zxv_string("handler")))) {
+    return failure("protocol", "Invalid application choice");
+  }
+  if (op == DESKTOP_VOLUMES &&
+      (!zxv_is_number(zxv_get(reply, zxv_string("revision"))) ||
+       !valid_list(zxv_get(reply, zxv_string("volumes")), 1))) {
+    return failure("protocol", "Invalid volume list");
+  }
+  if (op == DESKTOP_ICON || op == DESKTOP_THUMBNAIL) {
+    zx_value id = zxv_get(reply, zxv_string("image"));
+    if (!zxv_is_number(id)) {
+      return failure("protocol", "Missing artwork handle");
+    }
+    zx_value image = zxv_object();
+    zxv_set(image, zxv_string("__ziranImage"), id);
+    zxv_set(image, zxv_string("mime"), zxv_string("image/png"));
+    zxv_set(reply, zxv_string("image"), image);
+  }
+  return reply;
+}
+
+zx_value desktop_capabilities(void) {
+  zx_value request = zxv_object();
+  zxv_set(request, zxv_string("op"), zxv_string("capabilities"));
+  return desktop_request(request);
+}

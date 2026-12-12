@@ -1,0 +1,82 @@
+import type { ImageHandle } from "ziran";
+import { desktop_request, desktop_capabilities } from "./client.c";
+
+export type DesktopError = {
+  ok: false;
+  error:
+    | "unsupported"
+    | "unavailable"
+    | "denied"
+    | "invalid"
+    | "missing"
+    | "cancelled"
+    | "limit"
+    | "io"
+    | "protocol";
+  message: string;
+};
+export type DesktopHandler = { id: string; name: string };
+export type DesktopVolume = {
+  name: string;
+  path: string;
+  size: number;
+  free: number;
+  removable: boolean;
+};
+export type DesktopLocation = { path: string } | { uri: string };
+export type DesktopCapabilities = {
+  ok: true;
+  icons: boolean;
+  thumbnails: boolean;
+  terminal: boolean;
+  handlers: boolean;
+  choose: boolean;
+  volumes: boolean;
+  links: boolean;
+  newWindow: boolean;
+};
+export type DesktopRequest =
+  | { op: "capabilities" | "volumes" }
+  | ({ op: "handlers" | "choose" } & DesktopLocation)
+  | ({ op: "open"; handler?: string } & DesktopLocation)
+  | ({ op: "setDefault"; handler: string } & DesktopLocation)
+  | { op: "terminal" | "newWindow"; path: string }
+  | { op: "icon" | "thumbnail"; path: string; size: number }
+  | { op: "release"; image: ImageHandle };
+export type HandlerResult = {
+  ok: true;
+  mime: string;
+  defaultHandler: string;
+  handlers: DesktopHandler[];
+};
+export type VolumeResult = { ok: true; volumes: DesktopVolume[]; revision: number };
+export type ArtworkResult = { ok: true; image: ImageHandle };
+export type ChoiceResult = { ok: true; handler: DesktopHandler };
+export type DesktopResult =
+  | DesktopError
+  | DesktopCapabilities
+  | HandlerResult
+  | VolumeResult
+  | ArtworkResult
+  | ChoiceResult
+  | { ok: true };
+
+/** Paths use the reversible absolute virtual spelling returned by namespace. */
+export const desktopRequest = desktop_request as (
+  request: DesktopRequest
+) => DesktopResult;
+export const desktopCapabilities = desktop_capabilities as () => DesktopCapabilities;
+export const desktopArtwork = desktop_request as (request: {
+  op: "icon" | "thumbnail";
+  path: string;
+  size: number;
+}) => ArtworkResult | DesktopError;
+export const desktopHandlers = desktop_request as (
+  request: { op: "handlers" } & DesktopLocation
+) => HandlerResult | DesktopError;
+export const desktopVolumes = desktop_request as (request: {
+  op: "volumes";
+}) => VolumeResult | DesktopError;
+export const chooseHandler = desktop_request as (
+  request: { op: "choose" } & DesktopLocation
+) => ChoiceResult | DesktopError;
