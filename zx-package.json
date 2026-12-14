@@ -1,8 +1,10 @@
 {
   "format": 1,
   "name": "ziran/desktop",
+  "license": "BSD-3-Clause",
   "description": "Open rooted files, inspect application associations and volumes, and request system artwork.",
   "entries": {"desktop": {"source": "desktop.ts", "kind": "library"}},
   "dependencies": {"ziran/namespace": "latest"},
-  "hosts": {"service": "service.json", "link_service": true, "include": ["commands.h"]}
+  "hosts": {"service": "service.json", "link_service": true, "include": ["commands.h"]},
+  "assets": ["LICENSE"]
 }
