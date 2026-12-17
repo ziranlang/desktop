@@ -5,7 +5,7 @@
   "license": "BSD-3-Clause",
   "description": "Open rooted files, inspect application associations and volumes, and request system artwork.",
   "entries": {"desktop": {"source": "desktop.ts", "kind": "library"}},
-  "dependencies": {"ziran/namespace": "latest"},
+  "dependencies": {"ziran/namespace": "6325b6b6da519c18f081cffa67f872b34a6ea9a9"},
   "hosts": {"service": "service.json", "link_service": true, "include": ["commands.h"]},
   "assets": ["LICENSE"]
 }
