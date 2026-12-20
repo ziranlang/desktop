@@ -4,6 +4,7 @@ Import `ziran/desktop/desktop`. The portable C99 entry validates requests and
 responses in ZX. The Linux provider uses GIO, GTK 3 and GdkPixbuf. Call
 `desktopCapabilities()` before enabling commands. The browser reports every
 capability as false and returns `unsupported` for valid desktop requests.
+Android does the same, so portable applications build unchanged.
 
 Use the absolute virtual path from the namespace entry as `path`. Pass its
 reversible spelling through unchanged, including doubled backslashes and

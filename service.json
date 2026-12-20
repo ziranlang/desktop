@@ -4,5 +4,6 @@
     "sources": ["linux.c"],
     "packages": ["gio-unix-2.0", "gtk+-3.0", "x11", "xscrnsaver"]
   },
+  "android": {"sources": ["android.c"]},
   "web": null
 }
