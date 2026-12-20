@@ -3,7 +3,7 @@
   "imageFormat": "ZX01",
   "name": "ziran/desktop",
   "license": "BSD-3-Clause",
-  "description": "Open rooted files, inspect application associations and volumes, and request system artwork.",
+  "description": "Inspect desktop files, applications, artwork, volumes and session activity.",
   "entries": {"desktop": {"source": "desktop.ts", "kind": "library"}},
   "dependencies": {"ziran/namespace": "fe08741e1e8676529d59fdcbb81e530dc1a928de"},
   "hosts": {"service": "service.json", "link_service": true, "include": ["commands.h"]},

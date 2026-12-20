@@ -1,5 +1,5 @@
 import type { ImageHandle } from "ziran";
-import { desktop_request, desktop_capabilities } from "./client.c";
+import { desktop_request, desktop_capabilities, desktop_activity } from "./client.c";
 
 export type DesktopError = {
   ok: false;
@@ -34,9 +34,10 @@ export type DesktopCapabilities = {
   volumes: boolean;
   links: boolean;
   newWindow: boolean;
+  activity: boolean;
 };
 export type DesktopRequest =
-  | { op: "capabilities" | "volumes" }
+  | { op: "capabilities" | "volumes" | "activity" }
   | ({ op: "handlers" | "choose" } & DesktopLocation)
   | ({ op: "open"; handler?: string } & DesktopLocation)
   | ({ op: "setDefault"; handler: string } & DesktopLocation)
@@ -52,6 +53,13 @@ export type HandlerResult = {
 export type VolumeResult = { ok: true; volumes: DesktopVolume[]; revision: number };
 export type ArtworkResult = { ok: true; image: ImageHandle };
 export type ChoiceResult = { ok: true; handler: DesktopHandler };
+/** Aggregate OS idle time and uptime including/excluding suspend, in milliseconds. */
+export type DesktopActivity = {
+  ok: true;
+  idleMs: number;
+  elapsedMs: number;
+  awakeMs: number;
+};
 export type DesktopResult =
   | DesktopError
   | DesktopCapabilities
@@ -59,6 +67,7 @@ export type DesktopResult =
   | VolumeResult
   | ArtworkResult
   | ChoiceResult
+  | DesktopActivity
   | { ok: true };
 
 /** Paths use the reversible absolute virtual spelling returned by namespace. */
@@ -66,6 +75,8 @@ export const desktopRequest = desktop_request as (
   request: DesktopRequest
 ) => DesktopResult;
 export const desktopCapabilities = desktop_capabilities as () => DesktopCapabilities;
+/** No key, pointer, window or application information is collected. */
+export const desktopActivity = desktop_activity as () => DesktopActivity | DesktopError;
 export const desktopArtwork = desktop_request as (request: {
   op: "icon" | "thumbnail";
   path: string;

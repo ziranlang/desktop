@@ -2,7 +2,7 @@
   "prepare": "zx_desktop_prepare",
   "native": {
     "sources": ["linux.c"],
-    "packages": ["gio-unix-2.0", "gtk+-3.0"]
+    "packages": ["gio-unix-2.0", "gtk+-3.0", "x11", "xscrnsaver"]
   },
   "web": null
 }

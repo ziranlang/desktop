@@ -33,6 +33,7 @@ static zx_value capabilities(zx_value flags) {
   zxv_set(result, zxv_string("links"), zxv_boolean((bits & DESKTOP_LINKS) != 0));
   zxv_set(result, zxv_string("newWindow"),
           zxv_boolean((bits & DESKTOP_NEW_WINDOW) != 0));
+  zxv_set(result, zxv_string("activity"), zxv_boolean((bits & DESKTOP_ACTIVITY) != 0));
   return result;
 }
 
@@ -69,6 +70,9 @@ static int operation(zx_value op) {
   }
   if (zxv_equal(op, zxv_string("newWindow"))) {
     return DESKTOP_WINDOW;
+  }
+  if (zxv_equal(op, zxv_string("activity"))) {
+    return DESKTOP_ACTIVITY_SAMPLE;
   }
   return -1;
 }
@@ -126,7 +130,8 @@ zx_value desktop_request(zx_value request) {
     if (!zxv_is_number(option)) {
       return failure("invalid", "Expected an image handle");
     }
-  } else if (op != DESKTOP_CAPABILITIES && op != DESKTOP_VOLUMES) {
+  } else if (op != DESKTOP_CAPABILITIES && op != DESKTOP_VOLUMES &&
+             op != DESKTOP_ACTIVITY_SAMPLE) {
     if (link) {
       if (op < DESKTOP_HANDLERS || op > DESKTOP_CHOOSE ||
           !zxv_equal(path, zxv_undefined()) || !text(uri, 8192)) {
@@ -177,6 +182,20 @@ zx_value desktop_request(zx_value request) {
   if (!zxv_equal(ok, zxv_boolean(1))) {
     return failure("protocol", "Missing desktop status");
   }
+  if (op == DESKTOP_ACTIVITY_SAMPLE) {
+    const char *fields[] = {"idleMs", "elapsedMs", "awakeMs"};
+    for (int i = 0; i < 3; i++) {
+      zx_value value = zxv_get(reply, zxv_string(fields[i]));
+      if (!zxv_is_number(value)) {
+        return failure("protocol", "Invalid desktop activity sample");
+      }
+      double number = zxv_as_number(value);
+      if (!(number >= 0 && number <= 9007199254740991.0 &&
+            number == (long long)number)) {
+        return failure("protocol", "Invalid desktop activity sample");
+      }
+    }
+  }
   if (op == DESKTOP_HANDLERS &&
       (!text(zxv_get(reply, zxv_string("mime")), 255) ||
        !zxv_is_string(zxv_get(reply, zxv_string("defaultHandler"))) ||
@@ -207,5 +226,11 @@ zx_value desktop_request(zx_value request) {
 zx_value desktop_capabilities(void) {
   zx_value request = zxv_object();
   zxv_set(request, zxv_string("op"), zxv_string("capabilities"));
+  return desktop_request(request);
+}
+
+zx_value desktop_activity(void) {
+  zx_value request = zxv_object();
+  zxv_set(request, zxv_string("op"), zxv_string("activity"));
   return desktop_request(request);
 }

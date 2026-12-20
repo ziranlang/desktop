@@ -6,8 +6,11 @@
 #include <fcntl.h>
 #include <gio/gdesktopappinfo.h>
 #include <gtk/gtk.h>
+#include <X11/Xlib.h>
+#include <X11/extensions/scrnsaver.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { ARTWORK_LIMIT = 64 * 1024 * 1024, HANDLER_LIMIT = 512, VOLUME_LIMIT = 256 };
@@ -20,7 +23,33 @@ typedef struct {
   GHashTable *images;
   int base, serial;
   size_t allocated;
+  Display *activity_display;
+  XScreenSaverInfo *activity_info;
 } Desktop;
+
+static const char *activity_error(Desktop *desktop) {
+  /* Xwayland idle is not session-wide Wayland idle. */
+  const char *wayland = getenv("WAYLAND_DISPLAY");
+  const char *session = getenv("XDG_SESSION_TYPE");
+  if ((wayland && *wayland) || (session && !strcmp(session, "wayland"))) {
+    return "unsupported";
+  }
+  if (!desktop->activity_display) {
+    desktop->activity_display = XOpenDisplay(NULL);
+  }
+  if (!desktop->activity_display) {
+    return "unavailable";
+  }
+  int event, error;
+  if (!XScreenSaverQueryExtension(desktop->activity_display, &event, &error)) {
+    return "unsupported";
+  }
+  struct timespec time;
+  if (clock_gettime(CLOCK_BOOTTIME, &time) || clock_gettime(CLOCK_MONOTONIC, &time)) {
+    return "unavailable";
+  }
+  return NULL;
+}
 
 static void put(ZxRuntime *r, ZxValue result, const char *key, ZxValue value) {
   zx_set(r, result, zx_utf8(r, key), value);
@@ -33,6 +62,32 @@ static ZxValue status(ZxRuntime *r, const char *error, const char *message) {
     put(r, result, "error", zx_utf8(r, error));
     put(r, result, "message", zx_utf8(r, message));
   }
+  return result;
+}
+
+static ZxValue activity(Desktop *desktop) {
+  ZxRuntime *r = desktop->runtime;
+  const char *error = activity_error(desktop);
+  if (error) {
+    return status(r, error, "Session-wide desktop idle time is unavailable");
+  }
+  if (!desktop->activity_info) {
+    desktop->activity_info = XScreenSaverAllocInfo();
+  }
+  struct timespec time, awake;
+  if (!desktop->activity_info ||
+      !XScreenSaverQueryInfo(desktop->activity_display,
+                             DefaultRootWindow(desktop->activity_display),
+                             desktop->activity_info) ||
+      clock_gettime(CLOCK_BOOTTIME, &time) || clock_gettime(CLOCK_MONOTONIC, &awake)) {
+    return status(r, "unavailable", "Could not sample desktop idle time");
+  }
+  ZxValue result = status(r, NULL, NULL);
+  put(r, result, "idleMs", zx_number((double)desktop->activity_info->idle));
+  put(r, result, "elapsedMs",
+      zx_number((double)time.tv_sec * 1000 + time.tv_nsec / 1000000));
+  put(r, result, "awakeMs",
+      zx_number((double)awake.tv_sec * 1000 + awake.tv_nsec / 1000000));
   return result;
 }
 
@@ -484,7 +539,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_WINDOW &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_ACTIVITY_SAMPLE &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -493,6 +548,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   ZxValue location = args[2], option = args[4];
   if (op == DESKTOP_CAPABILITIES) {
     int flags = DESKTOP_LINKS;
+    if (!activity_error(desktop)) {
+      flags |= DESKTOP_ACTIVITY;
+    }
     if (toolkit()) {
       flags |= DESKTOP_DIALOG;
     }
@@ -514,6 +572,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   }
   if (op == DESKTOP_RELEASE) {
     return release_image(desktop, option);
+  }
+  if (op == DESKTOP_ACTIVITY_SAMPLE) {
+    return activity(desktop);
   }
   if (args[3].number) {
     if (op < DESKTOP_HANDLERS || op > DESKTOP_CHOOSE) {
@@ -563,6 +624,12 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
 
 static void dispose(void *data) {
   Desktop *desktop = data;
+  if (desktop->activity_info) {
+    XFree(desktop->activity_info);
+  }
+  if (desktop->activity_display) {
+    XCloseDisplay(desktop->activity_display);
+  }
   if (desktop->root >= 0) {
     close(desktop->root);
   }

@@ -36,7 +36,32 @@ if (available.ok) {
 | `terminal` | Launch the installed `terminal` executable with `--working-directory` and a separate UTF-8 directory argument. |
 | `newWindow` | A standalone native GUI can reopen its own executable with `--location` and the virtual directory. The application handles the argument. Embedded and generic runners lack this capability. |
 
-`desktopRequest` accepts every operation. Narrow signatures above share the
+`desktopActivity()` returns aggregate session `idleMs` and suspend-inclusive
+monotonic `elapsedMs`, and suspend-exclusive `awakeMs`, all integer milliseconds.
+No namespace root is required. `desktopCapabilities().activity` is true only when
+the host supplies all three.
+Linux X11 reuses libXss's MIT Screen Saver extension (`XScreenSaverQueryInfo`)
+and Linux `CLOCK_BOOTTIME` / `CLOCK_MONOTONIC`. Idle includes input in other applications on that
+X server, resets on input and wraps after about 49.7 days (the X11 32-bit
+counter). Callers must handle a decreasing idle sample as a reset. Uptime
+includes suspend; `awakeMs` excludes it. Both are unaffected by civil-clock changes.
+The difference between their deltas measures suspend time. Only aggregate
+durations are queried; no input events or application identities are recorded.
+Wayland/Xwayland and hosts without the provider return explicit `unsupported`;
+a missing display or failed query returns `unavailable`. No focus estimate,
+alternative clock, service or input subscription is used.
+
+Reuse checked against installed libXss 1.2.3 and libX11 1.8.12 (MIT/X11
+licenses), their system headers, and Linux's existing `clock_gettime` API.
+The existing desktop service owns the host I/O; its portable C99 client validates
+all three durations. No upstream sources are copied.
+
+Run `python3 modules/desktop/tests/activity.py --artifacts /absolute/path/outside/the/repository`
+from the SDK for fresh native checks: real idle/elapsed progression and reset by
+another client on a private Xvfb server, headless unavailability, and explicit
+Wayland rejection. No owner display, input event recording or accounts are used.
+
+`desktopRequest` accepts every operation, including `{op: "activity"}`. Narrow signatures above share the
 same implementation. Requests are synchronous. Launch success means the OS
 accepted the request. Errors have `{ok: false, error, message}`. Use `error`
 for program logic. A missing provider returns `unsupported`, and a missing
