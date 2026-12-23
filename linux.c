@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <gio/gdesktopappinfo.h>
 #include <gtk/gtk.h>
+#include <math.h>
 #include <X11/Xlib.h>
 #include <X11/extensions/scrnsaver.h>
 #include <sys/stat.h>
@@ -136,6 +137,9 @@ static char *checked_text(ZxRuntime *r, ZxValue value, size_t limit) {
   }
   return text;
 }
+
+/* Programs without a window have no scale. */
+__attribute__((weak)) double platform_display_scale(void);
 
 static gboolean toolkit(void) {
   if (gdk_display_get_default()) {
@@ -378,13 +382,23 @@ static ZxValue store_image(Desktop *desktop, GdkPixbuf *pixels) {
   return result;
 }
 
+/* Apps ask for artwork in the units of their layout, which the window enlarges. */
+static int display_size(int size, int *whole) {
+  double scale = platform_display_scale ? platform_display_scale() : 1;
+  *whole = scale == (int)scale ? (int)scale : 1;
+  return (int)ceil(size * scale);
+}
+
 static ZxValue icon(Desktop *desktop, const char *mime, int size) {
   if (!toolkit()) {
     return status(desktop->runtime, "unavailable", "No system icon theme display");
   }
   GIcon *name = g_content_type_get_icon(mime);
-  GtkIconInfo *info = gtk_icon_theme_lookup_by_gicon(gtk_icon_theme_get_default(), name,
-                                                     size, GTK_ICON_LOOKUP_FORCE_SIZE);
+  /* Themes draw some icons for a size at a whole scale, such as 16 at 2. */
+  int whole, pixels_wide = display_size(size, &whole);
+  GtkIconInfo *info = gtk_icon_theme_lookup_by_gicon_for_scale(
+      gtk_icon_theme_get_default(), name, pixels_wide / whole, whole,
+      GTK_ICON_LOOKUP_FORCE_SIZE);
   g_object_unref(name);
   if (!info) {
     return status(desktop->runtime, "missing",
@@ -415,7 +429,8 @@ static ZxValue thumbnail(Desktop *desktop, int fd, const struct stat *st, int si
     return status(r, "limit", "Excessive image dimensions");
   }
   GError *error = NULL;
-  GdkPixbuf *pixels = gdk_pixbuf_new_from_file_at_scale(path, size, size, TRUE, &error);
+  int whole, side = display_size(size, &whole);
+  GdkPixbuf *pixels = gdk_pixbuf_new_from_file_at_scale(path, side, side, TRUE, &error);
   if (!pixels) {
     return gio_error(r, error);
   }
