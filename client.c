@@ -34,6 +34,10 @@ static zx_value capabilities(zx_value flags) {
   zxv_set(result, zxv_string("newWindow"),
           zxv_boolean((bits & DESKTOP_NEW_WINDOW) != 0));
   zxv_set(result, zxv_string("activity"), zxv_boolean((bits & DESKTOP_ACTIVITY) != 0));
+  zxv_set(result, zxv_string("launchers"),
+          zxv_boolean((bits & DESKTOP_LAUNCHERS) != 0));
+  zxv_set(result, zxv_string("launcherEditor"),
+          zxv_boolean((bits & DESKTOP_EDITOR) != 0));
   zxv_set(result, zxv_string("fileManager"),
           zxv_boolean((bits & DESKTOP_MANAGER) != 0));
   zxv_set(result, zxv_string("network"), zxv_boolean((bits & DESKTOP_NETWORK) != 0));
@@ -46,6 +50,15 @@ static zx_value capabilities(zx_value flags) {
 }
 
 static int operation(zx_value op) {
+  if (zxv_equal(op, zxv_string("inspectLauncher"))) {
+    return DESKTOP_INSPECT_LAUNCHER;
+  }
+  if (zxv_equal(op, zxv_string("runLauncher"))) {
+    return DESKTOP_RUN_LAUNCHER;
+  }
+  if (zxv_equal(op, zxv_string("editLauncher"))) {
+    return DESKTOP_EDIT_LAUNCHER;
+  }
   if (zxv_equal(op, zxv_string("pollFileManager"))) {
     return DESKTOP_MANAGER_POLL;
   }
@@ -237,7 +250,17 @@ zx_value desktop_request(zx_value request) {
   zx_value uri = zxv_get(request, zxv_string("uri"));
   zx_value option = zxv_undefined();
   int link = !zxv_equal(uri, zxv_undefined());
-  if (op >= DESKTOP_NETWORK_BROWSE) {
+  if (op >= DESKTOP_INSPECT_LAUNCHER) {
+    if (link || !text(path, 16383) || zxv_char_code(path, 0) != '/') {
+      return failure("invalid", "Expected a local launcher");
+    }
+    if (op == DESKTOP_RUN_LAUNCHER) {
+      option = zxv_get(request, zxv_string("version"));
+      if (!text(option, 64) || zxv_length(option) != 64) {
+        return failure("invalid", "Inspect this launcher before running it");
+      }
+    }
+  } else if (op >= DESKTOP_NETWORK_BROWSE) {
     if (!zxv_equal(path, zxv_undefined()) || link != (op == DESKTOP_NETWORK_BROWSE) ||
         (link && !text(uri, 8192))) {
       return failure("invalid", "Expected a network browse request");
@@ -366,7 +389,13 @@ zx_value desktop_request(zx_value request) {
       }
     }
   }
-  if (op == DESKTOP_MANAGER_POLL) {
+  if (op >= DESKTOP_INSPECT_LAUNCHER) {
+    if (op == DESKTOP_INSPECT_LAUNCHER &&
+        (!text(zxv_get(reply, zxv_string("command")), 16383) ||
+         !text(zxv_get(reply, zxv_string("version")), 64))) {
+      return failure("protocol", "Invalid launcher details");
+    }
+  } else if (op == DESKTOP_MANAGER_POLL) {
     zx_value method = zxv_get(reply, zxv_string("method"));
     if (!is_boolean(zxv_get(reply, zxv_string("active"))) ||
         (!zxv_equal(method, zxv_string("")) &&

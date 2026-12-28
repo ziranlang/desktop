@@ -837,6 +837,7 @@ static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
 }
 
 #include "extensions.h"
+#include "launcher.h"
 
 static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   Desktop *desktop = state;
@@ -846,7 +847,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_MANAGER_POLL &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_EDIT_LAUNCHER &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -863,7 +864,13 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     }
     if (desktop->root >= 0) {
       if (desktop->full_root) {
-        flags |= DESKTOP_DEVICES | DESKTOP_NETWORK | DESKTOP_MANAGER;
+        flags |=
+            DESKTOP_DEVICES | DESKTOP_NETWORK | DESKTOP_MANAGER | DESKTOP_LAUNCHERS;
+        char *editor = g_find_program_in_path("exo-desktop-item-edit");
+        if (editor) {
+          flags |= DESKTOP_EDITOR;
+        }
+        g_free(editor);
         if (flags & DESKTOP_DIALOG) {
           flags |= DESKTOP_HISTORY;
         }
@@ -895,6 +902,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   if (op >= DESKTOP_ACTION && !desktop->full_root) {
     return status(r, "denied",
                   "Desktop actions and device management require the full filesystem");
+  }
+  if (op >= DESKTOP_INSPECT_LAUNCHER) {
+    return launcher_request(desktop, op, location, option);
   }
   if (op == DESKTOP_MANAGER_POLL) {
     return fm_poll(desktop);

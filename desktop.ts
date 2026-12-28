@@ -35,6 +35,8 @@ export type DesktopCapabilities = {
   devices: boolean;
   network: boolean;
   fileManager: boolean;
+  launchers: boolean;
+  launcherEditor: boolean;
   actions: boolean;
   extensions: boolean;
   recent: boolean;
@@ -81,7 +83,14 @@ export type FileManagerEvent = {
   method: "" | "ShowFolders" | "ShowItems" | "ShowItemProperties";
   paths: string[];
 };
+export type LauncherInfo = { ok: true; command: string; version: string };
+export const inspectLauncher = desktop_request as (request: {
+  op: "inspectLauncher";
+  path: string;
+}) => LauncherInfo | DesktopError;
 export type DesktopRequest =
+  | { op: "editLauncher" | "inspectLauncher"; path: string }
+  | { op: "runLauncher"; path: string; version: string }
   | { op: "pollFileManager" }
   | { op: "recent" }
   | { op: "forgetRecent"; path: string }
@@ -125,6 +134,7 @@ export type DesktopResult =
   | ArtworkResult
   | ChoiceResult
   | DesktopActivity
+  | LauncherInfo
   | NetworkState
   | DeviceState
   | DeviceList
