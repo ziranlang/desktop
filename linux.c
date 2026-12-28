@@ -224,8 +224,34 @@ static ZxValue choose(ZxRuntime *r, const char *mime) {
   return result;
 }
 
+static void remember_file(GFile *file, const char *mime, GAppInfo *app) {
+  if (!toolkit()) {
+    return;
+  }
+  gboolean enabled = FALSE;
+  g_object_get(gtk_settings_get_default(), "gtk-recent-files-enabled", &enabled, NULL);
+  const char *name = g_app_info_get_name(app);
+  const char *exec = g_app_info_get_commandline(app);
+  if (!enabled || !name || !exec) {
+    return;
+  }
+  GtkRecentManager *manager = gtk_recent_manager_get_default();
+  char *uri = g_file_get_uri(file);
+  GtkRecentInfo *prior = gtk_recent_manager_lookup_item(manager, uri, NULL);
+  if (!prior || !gtk_recent_info_get_private_hint(prior)) {
+    GtkRecentData entry = {
+        .mime_type = (char *)mime, .app_name = (char *)name, .app_exec = (char *)exec};
+    gtk_recent_manager_add_full(manager, uri, &entry);
+  }
+  if (prior) {
+    gtk_recent_info_unref(prior);
+  }
+  g_free(uri);
+}
+
 static ZxValue application(ZxRuntime *r, DesktopCommand op, const char *mime,
-                           const char *location, gboolean link, ZxValue option) {
+                           const char *location, gboolean link, ZxValue option,
+                           gboolean remember) {
   if (op == DESKTOP_HANDLERS) {
     return handlers(r, mime, link);
   }
@@ -262,6 +288,9 @@ static ZxValue application(ZxRuntime *r, DesktopCommand op, const char *mime,
     GFile *file = g_file_new_for_path(location);
     GList files = {.data = file};
     ok = g_app_info_launch(app, &files, NULL, &error);
+    if (ok && remember) {
+      remember_file(file, mime, app);
+    }
     g_object_unref(file);
   }
   g_object_unref(app);
@@ -281,7 +310,7 @@ static ZxValue open_link(ZxRuntime *r, DesktopCommand op, ZxValue location,
     result = status(r, "unsupported", "Expected a web or mail link");
   } else {
     char *mime = g_strconcat("x-scheme-handler/", scheme, NULL);
-    result = application(r, op, mime, uri, TRUE, option);
+    result = application(r, op, mime, uri, TRUE, option, FALSE);
     g_free(mime);
   }
   if (parsed) {
@@ -605,8 +634,10 @@ static ZxValue file_request(Desktop *desktop, int fd, const char *path,
     }
     mime = g_content_type_guess(path, prefix, (gsize)count, NULL);
   }
-  ZxValue result = op == DESKTOP_ICON ? icon(desktop, mime, (int)option.number)
-                                      : application(r, op, mime, path, FALSE, option);
+  ZxValue result = op == DESKTOP_ICON
+                       ? icon(desktop, mime, (int)option.number)
+                       : application(r, op, mime, path, FALSE, option,
+                                     desktop->full_root && S_ISREG(st.st_mode));
   g_free(mime);
   return result;
 }

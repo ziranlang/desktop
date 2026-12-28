@@ -13,7 +13,13 @@ const files = recentFiles({ op: "recent" });
 if (!path) {
   throw "Missing test path";
 }
-if (env("ZX_NAMESPACE_ROOT") === "/") {
+if (env("ZX_HISTORY_DISABLED") === "1") {
+  const opened = desktopRequest({ op: "open", path, handler: "zx-viewer.desktop" });
+  if (!opened.ok) throw opened.message;
+  const history = recentFiles({ op: "recent" });
+  if (!history.ok || history.paths.length)
+    throw "Recorded a file with history disabled";
+} else if (env("ZX_NAMESPACE_ROOT") === "/") {
   if (
     !desktopCapabilities().recent ||
     !files.ok ||
@@ -32,6 +38,22 @@ if (env("ZX_NAMESPACE_ROOT") === "/") {
   if (!after.ok || after.paths.length) {
     throw "Not removed";
   }
+  const privatePath = env("ZX_PRIVATE_FILE");
+  if (!privatePath) throw "No private file";
+  for (const file of [privatePath, path]) {
+    const opened = desktopRequest({
+      op: "open",
+      path: file,
+      handler: "zx-viewer.desktop"
+    });
+    if (!opened.ok) throw opened.message;
+  }
+  const history = recentFiles({ op: "recent" });
+  if (!history.ok || history.paths.length !== 1 || history.paths[0] !== path)
+    throw "Incorrect open history";
+  desktopRequest({ op: "forgetRecent", path });
+  sleep(500);
+  desktopVolumes({ op: "volumes" });
 } else if (
   desktopCapabilities().recent ||
   files.ok ||
