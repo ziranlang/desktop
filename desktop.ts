@@ -32,11 +32,31 @@ export type DesktopCapabilities = {
   handlers: boolean;
   choose: boolean;
   volumes: boolean;
+  devices: boolean;
+  actions: boolean;
   links: boolean;
   newWindow: boolean;
   activity: boolean;
 };
+export type DesktopDevice = {
+  id: number;
+  name: string;
+  path: string;
+  mounted: boolean;
+  canMount: boolean;
+  canUnmount: boolean;
+  canEject: boolean;
+};
+export type DeviceRequest =
+  | { op: "mount" | "unmount" | "eject"; device: number }
+  | { op: "connect"; uri: string }
+  | { op: "pollDevice" | "cancelDevice" };
+export type DeviceState = { ok: true; pending: boolean; path: string };
+export type DeviceList = { ok: true; devices: DesktopDevice[] };
 export type DesktopRequest =
+  | DeviceRequest
+  | { op: "action"; path: string; argv: string[] }
+  | { op: "devices" }
   | { op: "capabilities" | "volumes" | "activity" }
   | ({ op: "handlers" | "choose" } & DesktopLocation)
   | ({ op: "open"; handler?: string } & DesktopLocation)
@@ -68,6 +88,8 @@ export type DesktopResult =
   | ArtworkResult
   | ChoiceResult
   | DesktopActivity
+  | DeviceState
+  | DeviceList
   | { ok: true };
 
 /** Paths use the reversible absolute virtual spelling returned by namespace. */
@@ -91,3 +113,10 @@ export const desktopVolumes = desktop_request as (request: {
 export const chooseHandler = desktop_request as (
   request: { op: "choose" } & DesktopLocation
 ) => ChoiceResult | DesktopError;
+
+export const desktopDevices = desktop_request as (request: {
+  op: "devices";
+}) => DeviceList | DesktopError;
+export const desktopDevice = desktop_request as (
+  request: DeviceRequest
+) => DeviceState | DesktopError;

@@ -34,6 +34,8 @@ static zx_value capabilities(zx_value flags) {
   zxv_set(result, zxv_string("newWindow"),
           zxv_boolean((bits & DESKTOP_NEW_WINDOW) != 0));
   zxv_set(result, zxv_string("activity"), zxv_boolean((bits & DESKTOP_ACTIVITY) != 0));
+  zxv_set(result, zxv_string("devices"), zxv_boolean((bits & DESKTOP_DEVICES) != 0));
+  zxv_set(result, zxv_string("actions"), zxv_boolean((bits & DESKTOP_DEVICES) != 0));
   return result;
 }
 
@@ -74,6 +76,30 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("activity"))) {
     return DESKTOP_ACTIVITY_SAMPLE;
   }
+  if (zxv_equal(op, zxv_string("devices"))) {
+    return DESKTOP_DEVICES_LIST;
+  }
+  if (zxv_equal(op, zxv_string("mount"))) {
+    return DESKTOP_MOUNT;
+  }
+  if (zxv_equal(op, zxv_string("unmount"))) {
+    return DESKTOP_UNMOUNT;
+  }
+  if (zxv_equal(op, zxv_string("eject"))) {
+    return DESKTOP_EJECT;
+  }
+  if (zxv_equal(op, zxv_string("connect"))) {
+    return DESKTOP_CONNECT;
+  }
+  if (zxv_equal(op, zxv_string("pollDevice"))) {
+    return DESKTOP_DEVICE_POLL;
+  }
+  if (zxv_equal(op, zxv_string("cancelDevice"))) {
+    return DESKTOP_DEVICE_CANCEL;
+  }
+  if (zxv_equal(op, zxv_string("action"))) {
+    return DESKTOP_ACTION;
+  }
   return -1;
 }
 
@@ -109,6 +135,42 @@ static int valid_list(zx_value list, int volumes) {
   return 1;
 }
 
+static int valid_id(zx_value id) {
+  if (!zxv_is_number(id)) {
+    return 0;
+  }
+  double n = zxv_as_number(id);
+  return n >= 1 && n <= 2147483647 && n == (int)n;
+}
+
+static int is_boolean(zx_value v) {
+  return zxv_equal(v, zxv_boolean(0)) || zxv_equal(v, zxv_boolean(1));
+}
+
+static int device_path(zx_value path) {
+  return zxv_equal(path, zxv_string("")) ||
+         (text(path, 16383) && zxv_char_code(path, 0) == '/');
+}
+
+static int valid_devices(zx_value items) {
+  if (!zxv_is_array(items) || zxv_length(items) > 256) {
+    return 0;
+  }
+  for (int i = 0; i < zxv_length(items); i++) {
+    zx_value device = zxv_get(items, zxv_number(i));
+    if (!object(device) || !valid_id(zxv_get(device, zxv_string("id"))) ||
+        !text(zxv_get(device, zxv_string("name")), 8192) ||
+        !device_path(zxv_get(device, zxv_string("path"))) ||
+        !is_boolean(zxv_get(device, zxv_string("mounted"))) ||
+        !is_boolean(zxv_get(device, zxv_string("canMount"))) ||
+        !is_boolean(zxv_get(device, zxv_string("canUnmount"))) ||
+        !is_boolean(zxv_get(device, zxv_string("canEject")))) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 zx_value desktop_request(zx_value request) {
   if (!object(request)) {
     return failure("invalid", "Expected a desktop request");
@@ -121,7 +183,18 @@ zx_value desktop_request(zx_value request) {
   zx_value uri = zxv_get(request, zxv_string("uri"));
   zx_value option = zxv_undefined();
   int link = !zxv_equal(uri, zxv_undefined());
-  if (op == DESKTOP_RELEASE) {
+  if (op >= DESKTOP_DEVICES_LIST) {
+    if (!zxv_equal(path, zxv_undefined()) || link != (op == DESKTOP_CONNECT) ||
+        (link && !text(uri, 8192))) {
+      return failure("invalid", "Expected a device request or network URI");
+    }
+    if (op >= DESKTOP_MOUNT && op <= DESKTOP_EJECT) {
+      option = zxv_get(request, zxv_string("device"));
+      if (!valid_id(option)) {
+        return failure("invalid", "Expected a device ID");
+      }
+    }
+  } else if (op == DESKTOP_RELEASE) {
     zx_value image = zxv_get(request, zxv_string("image"));
     if (!object(image)) {
       return failure("invalid", "Expected an image handle");
@@ -140,7 +213,18 @@ zx_value desktop_request(zx_value request) {
     } else if (!text(path, 16383) || zxv_char_code(path, 0) != '/') {
       return failure("invalid", "Expected an absolute namespace path");
     }
-    if (op == DESKTOP_ICON || op == DESKTOP_THUMBNAIL) {
+    if (op == DESKTOP_ACTION) {
+      option = zxv_get(request, zxv_string("argv"));
+      if (!zxv_is_array(option) || zxv_length(option) < 1 || zxv_length(option) > 512) {
+        return failure("invalid", "Expected 1 to 512 command arguments");
+      }
+      for (int i = 0; i < zxv_length(option); i++) {
+        zx_value arg = zxv_get(option, zxv_number(i));
+        if (!(i && zxv_equal(arg, zxv_string(""))) && !text(arg, 16383)) {
+          return failure("invalid", "Invalid command argument");
+        }
+      }
+    } else if (op == DESKTOP_ICON || op == DESKTOP_THUMBNAIL) {
       option = zxv_get(request, zxv_string("size"));
       if (!zxv_is_number(option)) {
         return failure("invalid", "Missing artwork size");
@@ -181,6 +265,14 @@ zx_value desktop_request(zx_value request) {
   }
   if (!zxv_equal(ok, zxv_boolean(1))) {
     return failure("protocol", "Missing desktop status");
+  }
+  if (op == DESKTOP_DEVICES_LIST &&
+      !valid_devices(zxv_get(reply, zxv_string("devices")))) {
+    return failure("protocol", "Invalid device list");
+  }
+  if (op >= DESKTOP_MOUNT && (!is_boolean(zxv_get(reply, zxv_string("pending"))) ||
+                              !device_path(zxv_get(reply, zxv_string("path"))))) {
+    return failure("protocol", "Invalid device operation state");
   }
   if (op == DESKTOP_ACTIVITY_SAMPLE) {
     const char *fields[] = {"idleMs", "elapsedMs", "awakeMs"};

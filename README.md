@@ -69,3 +69,42 @@ for program logic. A missing provider returns `unsupported`, and a missing
 root or display can return `unavailable`. The version 1 service carries
 `[version, operation, location, isUri, option]`. Native handles stay in the
 provider and the UI consumes `ImageHandle` values directly.
+
+## Desktop devices and actions
+
+Linux with `ZX_NAMESPACE_ROOT=/` exposes `devices` and `actions`. A restricted
+root keeps its rooted `volumes` list and cannot issue host-wide requests.
+
+```ts
+import { desktopDevices, desktopDevice, desktopCapabilities } from "ziran/desktop/desktop";
+
+if (desktopCapabilities().devices) {
+  const result = desktopDevices({ op: "devices" });
+  if (result.ok && result.devices.length > 0 && result.devices[0].canMount) {
+    desktopDevice({ op: "mount", device: result.devices[0].id });
+  }
+}
+```
+
+Call `desktopDevice` with `mount`, `unmount` or `eject` and a current device ID.
+IDs belong to live monitor objects. Enumerate again after a change. `connect`
+takes a network `uri` using SMB, SFTP, FTP, FTPS, DAV, DAVS, AFP or NFS.
+Use the system authentication prompt. Embedded passwords are refused. The
+installed GVfs backends determine protocol support. Network access requires
+a GVfs FUSE path for ordinary namespace operations.
+
+Each runtime supports one device operation at a time. While `pending` is true,
+call `pollDevice` once per frame, including after `cancelDevice`. Completion
+returns a path for mounts and connections or an explicit error. A device with
+an empty path can still be unmounted if `canUnmount` is set.
+
+`desktopRequest({op: "action", path: "/tmp", argv: ["ls", "-l"]})` launches a
+user-configured command in an existing directory. Supply 1–512 separate words,
+including the executable. PATH lookup is enabled. No shell parses the arguments.
+
+These operations extend the existing C99 desktop protocol. Linux reuses system
+GIO 2.84.4 and GTK 3.24.49 (LGPL-2.1-or-later) for volume monitoring, asynchronous
+mounts, authentication and process launch. The process module's spawn API lacks
+a per-launch working directory. No upstream sources or new dependencies were added.
+`tests/devices.ts` covers full and restricted roots. Set `GIO_USE_VFS=local` and
+`ZX_TEST_LOCAL_GIO=1` to exercise an unavailable backend without network access.

@@ -17,6 +17,16 @@
 enum { ARTWORK_LIMIT = 64 * 1024 * 1024, HANDLER_LIMIT = 512, VOLUME_LIMIT = 256 };
 
 typedef struct {
+  DesktopCommand op;
+  GCancellable *cancel;
+  GError *error;
+  char *path;
+  gboolean done, detached;
+} DeviceOperation;
+
+typedef struct {
+  DeviceOperation *job;
+  gboolean full_root;
   ZxRuntime *runtime;
   int root;
   GVolumeMonitor *monitor;
@@ -469,8 +479,7 @@ static int append_volume(Desktop *desktop, ZxValue list, const char *path,
   return 1;
 }
 
-static ZxValue volumes(Desktop *desktop, const char *root) {
-  ZxRuntime *r = desktop->runtime;
+static GVolumeMonitor *volume_monitor(Desktop *desktop) {
   if (!desktop->monitor) {
     desktop->monitor = g_volume_monitor_get();
     g_signal_connect(desktop->monitor, "mount-added", G_CALLBACK(mount_event), desktop);
@@ -479,6 +488,12 @@ static ZxValue volumes(Desktop *desktop, const char *root) {
     g_signal_connect(desktop->monitor, "mount-changed", G_CALLBACK(mount_event),
                      desktop);
   }
+  return desktop->monitor;
+}
+
+static ZxValue volumes(Desktop *desktop, const char *root) {
+  ZxRuntime *r = desktop->runtime;
+  volume_monitor(desktop);
   for (int i = 0; i < 16 && g_main_context_pending(NULL); i++) {
     g_main_context_iteration(NULL, FALSE);
   }
@@ -546,6 +561,253 @@ static ZxValue file_request(Desktop *desktop, int fd, const char *path,
   return result;
 }
 
+static ZxValue run_action(ZxRuntime *r, int fd, ZxValue words) {
+  struct stat st;
+  if (fstat(fd, &st) || !S_ISDIR(st.st_mode) || words.type != ZX_ARRAY ||
+      !words.heap->length || words.heap->length > 512) {
+    return status(r, "invalid", "Expected a directory and command arguments");
+  }
+  char **argv = g_new0(char *, words.heap->length + 1);
+  for (size_t i = 0; i < words.heap->length; i++) {
+    ZxValue word = words.heap->items[i];
+    argv[i] = i && word.type == ZX_STRING && !word.heap->length
+                  ? g_strdup("")
+                  : checked_text(r, word, 16383);
+    if (!argv[i]) {
+      g_strfreev(argv);
+      return status(r, "invalid", "Invalid command argument");
+    }
+  }
+  char dir[64];
+  snprintf(dir, sizeof dir, "/proc/self/fd/%d", fd);
+  GError *error = NULL;
+  gboolean ok =
+      g_spawn_async(dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error);
+  g_strfreev(argv);
+  return ok ? status(r, NULL, NULL) : gio_error(r, error);
+}
+
+/* GIO keeps an object alive for the duration of its callback. IDs are stable
+ * for the object's lifetime, and actions only match a freshly enumerated item. */
+static guint device_id(GObject *object) {
+  static gint serial;
+  guint id = GPOINTER_TO_UINT(g_object_get_data(object, "zx-desktop-device"));
+  if (!id) {
+    id = (guint)g_atomic_int_add(&serial, 1) + 1;
+    g_object_set_data(object, "zx-desktop-device", GUINT_TO_POINTER(id));
+  }
+  return id;
+}
+
+static char *device_path(GMount *mount) {
+  GFile *root = g_mount_get_root(mount);
+  char *path = g_file_get_path(root);
+  g_object_unref(root);
+  return path;
+}
+
+static void release_operation(DeviceOperation *job) {
+  g_object_unref(job->cancel);
+  g_free(job->path);
+  g_clear_error(&job->error);
+  g_free(job);
+}
+
+static void device_done(GObject *object, GAsyncResult *result, gpointer data) {
+  DeviceOperation *job = data;
+  GError **error = &job->error;
+  if (job->op == DESKTOP_CONNECT) {
+    if (g_file_mount_enclosing_volume_finish(G_FILE(object), result, error) ||
+        g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_ALREADY_MOUNTED)) {
+      g_clear_error(error);
+      job->path = g_file_get_path(G_FILE(object));
+    }
+  } else if (job->op == DESKTOP_MOUNT) {
+    if (g_volume_mount_finish(G_VOLUME(object), result, error)) {
+      GMount *mount = g_volume_get_mount(G_VOLUME(object));
+      if (mount) {
+        job->path = device_path(mount);
+        g_object_unref(mount);
+      }
+    }
+  } else if (job->op == DESKTOP_UNMOUNT) {
+    g_mount_unmount_with_operation_finish(G_MOUNT(object), result, error);
+  } else if (G_IS_MOUNT(object)) {
+    g_mount_eject_with_operation_finish(G_MOUNT(object), result, error);
+  } else {
+    g_volume_eject_with_operation_finish(G_VOLUME(object), result, error);
+  }
+  if ((job->op == DESKTOP_CONNECT || job->op == DESKTOP_MOUNT) && !*error &&
+      (!job->path || strlen(job->path) >= ZX_FS_PATH_CAPACITY)) {
+    g_set_error_literal(
+        error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+        "Mounted location has no accessible filesystem path. Check GVfs FUSE support.");
+  }
+  job->done = TRUE;
+  if (job->detached) {
+    release_operation(job);
+  }
+}
+
+static ZxValue device_state(Desktop *desktop) {
+  ZxRuntime *r = desktop->runtime;
+  DeviceOperation *job = desktop->job;
+  if (!job) {
+    return status(r, "missing", "No active device operation");
+  }
+  ZxValue result = status(r, NULL, NULL);
+  put(r, result, "pending", zx_boolean(!job->done));
+  put(r, result, "path", job->path ? fs_display(r, job->path) : zx_utf8(r, ""));
+  if (job->done) {
+    if (job->error) {
+      result = gio_error(r, g_steal_pointer(&job->error));
+    }
+    desktop->job = NULL;
+    release_operation(job);
+  }
+  return result;
+}
+
+static GFile *network_location(ZxRuntime *r, ZxValue location) {
+  char *text = checked_text(r, location, 8192);
+  if (!text) {
+    return NULL;
+  }
+  GUri *uri = g_uri_parse(text, G_URI_FLAGS_HAS_PASSWORD, NULL);
+  GFile *file = NULL;
+  if (uri && g_uri_get_host(uri) && *g_uri_get_host(uri) && !g_uri_get_password(uri) &&
+      !g_uri_get_query(uri) && !g_uri_get_fragment(uri)) {
+    const char *scheme = g_uri_get_scheme(uri);
+    if (!strcmp(scheme, "sftp") || !strcmp(scheme, "smb") || !strcmp(scheme, "ftp") ||
+        !strcmp(scheme, "ftps") || !strcmp(scheme, "dav") || !strcmp(scheme, "davs") ||
+        !strcmp(scheme, "afp") || !strcmp(scheme, "nfs")) {
+      file = g_file_new_for_uri(text);
+    }
+  }
+  if (uri) {
+    g_uri_unref(uri);
+  }
+  free(text);
+  return file;
+}
+
+static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
+                       ZxValue location) {
+  ZxRuntime *r = desktop->runtime;
+  for (int i = 0; i < 16 && g_main_context_pending(NULL); i++) {
+    g_main_context_iteration(NULL, FALSE);
+  }
+  if (op == DESKTOP_DEVICE_POLL || op == DESKTOP_DEVICE_CANCEL) {
+    if (desktop->job && op == DESKTOP_DEVICE_CANCEL) {
+      g_cancellable_cancel(desktop->job->cancel);
+    }
+    return device_state(desktop);
+  }
+  if (desktop->job && op != DESKTOP_DEVICES_LIST) {
+    return status(r, "limit", "Finish the current device operation first");
+  }
+  GObject *target = NULL;
+  if (op == DESKTOP_CONNECT) {
+    GFile *file = network_location(r, location);
+    if (!file) {
+      return status(r, "invalid",
+                    "Enter a network address without a password, query or fragment");
+    }
+    target = G_OBJECT(file);
+  } else {
+    if (op != DESKTOP_DEVICES_LIST &&
+        (option.type != ZX_NUMBER ||
+         !(option.number >= 1 && option.number <= G_MAXINT &&
+           option.number == (int)option.number))) {
+      return status(r, "invalid", "Expected a device ID");
+    }
+    GVolumeMonitor *monitor = volume_monitor(desktop);
+    GList *objects = g_list_concat(g_volume_monitor_get_mounts(monitor),
+                                   g_volume_monitor_get_volumes(monitor));
+    ZxValue list = zx_array(r, NULL, 0);
+    for (GList *it = objects; it && list.heap->length < VOLUME_LIMIT; it = it->next) {
+      GObject *object = it->data;
+      GMount *mount = G_IS_MOUNT(object) ? G_MOUNT(object) : NULL;
+      GVolume *volume = mount ? NULL : G_VOLUME(object);
+      if (mount && g_mount_is_shadowed(mount)) {
+        continue;
+      }
+      if (volume) {
+        GMount *existing = g_volume_get_mount(volume);
+        if (existing) {
+          g_object_unref(existing);
+          continue;
+        }
+      }
+      gboolean can_mount = volume && g_volume_can_mount(volume);
+      gboolean can_unmount = mount && g_mount_can_unmount(mount);
+      gboolean can_eject =
+          mount ? g_mount_can_eject(mount) : g_volume_can_eject(volume);
+      char *path = mount ? device_path(mount) : NULL;
+      if ((path && (!strcmp(path, "/") || strlen(path) >= ZX_FS_PATH_CAPACITY)) ||
+          (!mount && !can_mount && !can_eject)) {
+        g_free(path);
+        continue;
+      }
+      guint id = device_id(object);
+      if (op == DESKTOP_DEVICES_LIST) {
+        char *name = mount ? g_mount_get_name(mount) : g_volume_get_name(volume);
+        ZxValue item = zx_object(r, NULL, NULL, 0);
+        put(r, item, "id", zx_number(id));
+        put(r, item, "name", zx_utf8(r, name));
+        put(r, item, "path", path ? fs_display(r, path) : zx_utf8(r, ""));
+        put(r, item, "mounted", zx_boolean(mount != NULL));
+        put(r, item, "canMount", zx_boolean(can_mount));
+        put(r, item, "canUnmount", zx_boolean(can_unmount));
+        put(r, item, "canEject", zx_boolean(can_eject));
+        zx_set(r, list, zx_number(list.heap->length), item);
+        g_free(name);
+      } else if (id == option.number && ((op == DESKTOP_MOUNT && can_mount) ||
+                                         (op == DESKTOP_UNMOUNT && can_unmount) ||
+                                         (op == DESKTOP_EJECT && can_eject))) {
+        target = g_object_ref(object);
+      }
+      g_free(path);
+      if (target) {
+        break;
+      }
+    }
+    g_list_free_full(objects, g_object_unref);
+    if (op == DESKTOP_DEVICES_LIST) {
+      ZxValue result = status(r, NULL, NULL);
+      put(r, result, "devices", list);
+      return result;
+    }
+    if (!target) {
+      return status(r, "missing",
+                    "Device unavailable or operation no longer supported");
+    }
+  }
+  DeviceOperation *job = desktop->job = g_new0(DeviceOperation, 1);
+  job->op = op;
+  job->cancel = g_cancellable_new();
+  GMountOperation *prompt =
+      toolkit() ? gtk_mount_operation_new(NULL) : g_mount_operation_new();
+  if (op == DESKTOP_CONNECT) {
+    g_file_mount_enclosing_volume(G_FILE(target), 0, prompt, job->cancel, device_done,
+                                  job);
+  } else if (op == DESKTOP_MOUNT) {
+    g_volume_mount(G_VOLUME(target), 0, prompt, job->cancel, device_done, job);
+  } else if (op == DESKTOP_UNMOUNT) {
+    g_mount_unmount_with_operation(G_MOUNT(target), 0, prompt, job->cancel, device_done,
+                                   job);
+  } else if (G_IS_MOUNT(target)) {
+    g_mount_eject_with_operation(G_MOUNT(target), 0, prompt, job->cancel, device_done,
+                                 job);
+  } else {
+    g_volume_eject_with_operation(G_VOLUME(target), 0, prompt, job->cancel, device_done,
+                                  job);
+  }
+  g_object_unref(prompt);
+  g_object_unref(target);
+  return device_state(desktop);
+}
+
 static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   Desktop *desktop = state;
   if (request.type != ZX_ARRAY || request.heap->length != 5) {
@@ -554,7 +816,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_ACTIVITY_SAMPLE &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_DEVICE_CANCEL &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -570,6 +832,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
       flags |= DESKTOP_DIALOG;
     }
     if (desktop->root >= 0) {
+      if (desktop->full_root) {
+        flags |= DESKTOP_DEVICES;
+      }
       flags |= DESKTOP_FILES | DESKTOP_MOUNTS | DESKTOP_PREVIEWS;
       if (flags & DESKTOP_DIALOG) {
         flags |= DESKTOP_ICONS;
@@ -590,6 +855,16 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   }
   if (op == DESKTOP_ACTIVITY_SAMPLE) {
     return activity(desktop);
+  }
+  if (op >= DESKTOP_ACTION && !desktop->full_root) {
+    return status(r, "denied",
+                  "Desktop actions and device management require the full filesystem");
+  }
+  if (op >= DESKTOP_DEVICES_LIST) {
+    if (!!args[3].number != (op == DESKTOP_CONNECT)) {
+      return status(r, "invalid", "Unexpected desktop location");
+    }
+    return devices(desktop, op, option, location);
   }
   if (args[3].number) {
     if (op < DESKTOP_HANDLERS || op > DESKTOP_CHOOSE) {
@@ -625,6 +900,11 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   if (fd < 0) {
     return io_error(r, errno);
   }
+  if (op == DESKTOP_ACTION) {
+    ZxValue response = run_action(r, fd, option);
+    close(fd);
+    return response;
+  }
   if (op == DESKTOP_WINDOW) {
     ZxValue response = new_window(r, location, fd);
     close(fd);
@@ -639,6 +919,15 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
 
 static void dispose(void *data) {
   Desktop *desktop = data;
+  if (desktop->job) {
+    DeviceOperation *job = desktop->job;
+    if (job->done) {
+      release_operation(job);
+    } else {
+      job->detached = TRUE;
+      g_cancellable_cancel(job->cancel);
+    }
+  }
   if (desktop->activity_info) {
     XFree(desktop->activity_info);
   }
@@ -666,6 +955,7 @@ void zx_desktop_prepare(ZxRuntime *r, void *platform) {
   const char *root = getenv("ZX_NAMESPACE_ROOT");
   desktop->root =
       root && *root ? open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+  desktop->full_root = desktop->root >= 0 && !strcmp(root, "/");
   desktop->images = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL,
                                           (GDestroyNotify)g_bytes_unref);
   desktop->revision = 1;
