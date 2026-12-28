@@ -366,7 +366,7 @@ zx_value desktop_request(zx_value request) {
   } else if (op != DESKTOP_CAPABILITIES && op != DESKTOP_VOLUMES &&
              op != DESKTOP_ACTIVITY_SAMPLE) {
     if (link) {
-      if (op < DESKTOP_HANDLERS || op > DESKTOP_CHOOSE ||
+      if ((op != DESKTOP_WINDOW && (op < DESKTOP_HANDLERS || op > DESKTOP_CHOOSE)) ||
           !zxv_equal(path, zxv_undefined()) || !text(uri, 8192)) {
         return failure("invalid", "Expected one desktop location");
       }

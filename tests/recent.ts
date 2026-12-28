@@ -40,3 +40,17 @@ if (env("ZX_NAMESPACE_ROOT") === "/") {
   throw "Restricted history exposed";
 }
 print("Recent files passed");
+for (const uri of [
+  "https://files/share",
+  "dav://a:secret@files/share",
+  "file:///tmp"
+]) {
+  const request = desktopRequest({ op: "newWindow", uri });
+  if (request.ok || request.error !== "invalid") throw "Unsafe window location";
+}
+const windowRequest = desktopRequest({ op: "newWindow", uri: "dav://files/share" });
+if (
+  windowRequest.ok ||
+  windowRequest.error !== (env("ZX_NAMESPACE_ROOT") === "/" ? "unsupported" : "invalid")
+)
+  throw JSON.stringify(windowRequest);

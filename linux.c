@@ -304,12 +304,14 @@ static ZxValue new_window(ZxRuntime *r, ZxValue location, int fd) {
   if (!standalone(r) || !toolkit()) {
     return status(r, "unsupported", "This runner cannot reopen a standalone window");
   }
-  struct stat st;
-  if (fstat(fd, &st) < 0) {
-    return io_error(r, errno);
-  }
-  if (!S_ISDIR(st.st_mode)) {
-    return status(r, "invalid", "A new window requires a directory");
+  if (fd >= 0) {
+    struct stat st;
+    if (fstat(fd, &st) < 0) {
+      return io_error(r, errno);
+    }
+    if (!S_ISDIR(st.st_mode)) {
+      return status(r, "invalid", "A new window requires a directory");
+    }
   }
   char *path = zx_to_utf8_bytes(r, location, NULL);
   char *argv[] = {"/proc/self/exe", "--location", path, NULL};
@@ -948,6 +950,16 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     return devices(desktop, op, option, location);
   }
   if (args[3].number) {
+    if (op == DESKTOP_WINDOW) {
+      g_autofree char *uri = checked_text(r, location, 8192);
+      if (!desktop->full_root || !uri ||
+          (network_kind(uri) != NETWORK_SERVER && strcmp(uri, "network:///") &&
+           strcmp(uri, "recent:///") && strcmp(uri, "computer:///") &&
+           strcmp(uri, "trash:///"))) {
+        return status(r, "invalid", "Invalid desktop folder address");
+      }
+      return new_window(r, location, -1);
+    }
     if (op < DESKTOP_HANDLERS || op > DESKTOP_CHOOSE) {
       return status(r, "invalid", "Unexpected URI");
     }

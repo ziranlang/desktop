@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reopen server addresses and desktop locations in separate standalone windows on Linux.
 - Copy, move and permanently delete items within mounted servers, including folders.
 - Browse mounted folders, create folders, rename items and transfer files and folder trees on Linux without requiring GVfs FUSE.
 - Inspect and launch reviewed Linux application shortcuts, or edit them with the Xfce launcher editor.

@@ -118,6 +118,7 @@ export type DesktopRequest =
   | ({ op: "handlers" | "choose" } & DesktopLocation)
   | ({ op: "open"; handler?: string } & DesktopLocation)
   | ({ op: "setDefault"; handler: string } & DesktopLocation)
+  | { op: "newWindow"; uri: string }
   | { op: "terminal" | "newWindow"; path: string }
   | { op: "icon" | "thumbnail"; path: string; size: number }
   | { op: "release"; image: ImageHandle };
