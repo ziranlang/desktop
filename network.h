@@ -126,7 +126,7 @@ static void download_item(GFile *file, int folder, unsigned depth, GCancellable 
     return;
   }
   g_autoptr(GFileInfo) info =
-      g_file_query_info(file, "standard::type,standard::is-symlink",
+      g_file_query_info(file, "standard::type,standard::size,standard::is-symlink",
                         G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
   if (!info) {
     return;
@@ -145,8 +145,9 @@ static void download_item(GFile *file, int folder, unsigned depth, GCancellable 
                           "Folder nesting limit reached");
       return;
     }
-    g_autoptr(GFileEnumerator) children = g_file_enumerate_children(
-        file, "standard::name", G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+    g_autoptr(GFileEnumerator) children =
+        g_file_enumerate_children(file, "standard::name,standard::size",
+                                  G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
     if (!children) {
       return;
     }
@@ -344,6 +345,129 @@ static void upload_item(int fd, GFile *directory, GFile *target, unsigned depth,
   }
 }
 
+/* A NULL destination means explicit permanent removal. Walk only actual
+ * directory children, and never follow a link while recursing. */
+static void remote_tree(GFile *source, GFile *target, unsigned depth,
+                        GCancellable *cancel, GError **error) {
+  g_autoptr(GFileInfo) info =
+      g_file_query_info(source, "standard::type,standard::size,standard::is-symlink",
+                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+  if (!info) {
+    return;
+  }
+  GFileType type =
+      g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_STANDARD_TYPE);
+  if (g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
+      (type != G_FILE_TYPE_DIRECTORY && type != G_FILE_TYPE_REGULAR)) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                        "Cannot transfer or delete links or special files");
+    return;
+  }
+  if (type == G_FILE_TYPE_DIRECTORY) {
+    if (depth >= 128) {
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TOO_MANY_LINKS,
+                          "Folder nesting limit reached");
+      return;
+    }
+    g_autoptr(GFileEnumerator) children =
+        g_file_enumerate_children(source, "standard::name,standard::size",
+                                  G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+    if (!children || (target && !g_file_make_directory(target, cancel, error))) {
+      return;
+    }
+    while (!*error && !g_cancellable_set_error_if_cancelled(cancel, error)) {
+      GFile *child = NULL;
+      if (!g_file_enumerator_iterate(children, NULL, &child, cancel, error) || !child) {
+        break;
+      }
+      g_autoptr(GFile) parent = g_file_get_parent(child);
+      g_autofree char *name = g_file_get_basename(child);
+      if (!parent || !g_file_equal(parent, source) || !name || !*name ||
+          strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME,
+                            "Invalid server child location");
+        return;
+      }
+      g_autoptr(GFile) to = target ? g_file_get_child(target, name) : NULL;
+      remote_tree(child, to, depth + 1, cancel, error);
+    }
+    if (*error || !g_file_enumerator_close(children, cancel, error)) {
+      return;
+    }
+  } else if (target) {
+    g_autoptr(GFile) folder = g_file_get_parent(target);
+    g_autofree char *uuid = g_uuid_string_random();
+    g_autofree char *name = g_strconcat(".zx-copy-", uuid, NULL);
+    g_autoptr(GFile) stage = g_file_get_child(folder, name);
+    g_autoptr(GFileInputStream) input = g_file_read(source, cancel, error);
+    if (!input) {
+      return;
+    }
+    g_autoptr(GFileOutputStream) out =
+        g_file_create(stage, G_FILE_CREATE_NONE, cancel, error);
+    if (!out) {
+      return;
+    }
+    if (g_output_stream_splice(G_OUTPUT_STREAM(out), G_INPUT_STREAM(input),
+                               G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE |
+                                   G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET,
+                               cancel, error) < 0 ||
+        !g_file_move(stage, target,
+                     G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS,
+                     cancel, NULL, NULL, error)) {
+      g_file_delete(stage, NULL, NULL);
+    }
+  }
+  if (!target) {
+    g_file_delete(source, cancel, error);
+  }
+}
+
+static void between_servers(NetworkJob *job, GFile *file, GFile *root,
+                            GCancellable *cancel, GError **error) {
+  g_autoptr(GFile) parent = g_file_get_parent(file);
+  if (!parent || g_file_equal(file, root) || g_file_equal(parent, file) ||
+      (!g_file_equal(parent, root) && !g_file_has_prefix(parent, root))) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                        "Select an item below the mount root");
+    return;
+  }
+  if (job->op == DESKTOP_REMOTE_DELETE) {
+    remote_tree(file, NULL, 0, cancel, error);
+    return;
+  }
+  g_autoptr(GFile) directory = g_file_new_for_uri(job->name);
+  if (g_file_equal(directory, file) || g_file_has_prefix(directory, file)) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                        "Select a destination outside the source");
+    return;
+  }
+  g_autoptr(GMount) mount = g_file_find_enclosing_mount(directory, cancel, error);
+  if (!mount) {
+    return;
+  }
+  g_autofree char *name = g_file_get_basename(file);
+  if (!name || !*name || strchr(name, '/') || !strcmp(name, ".") ||
+      !strcmp(name, "..")) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                        "Select a destination outside the source");
+    return;
+  }
+  g_autoptr(GFile) target = g_file_get_child(directory, name);
+  if (g_file_query_exists(target, cancel)) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                        "Destination already exists");
+    return;
+  }
+  if (job->op == DESKTOP_REMOTE_MOVE) {
+    g_file_move(file, target,
+                G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS,
+                cancel, NULL, NULL, error);
+  } else {
+    remote_tree(file, target, 0, cancel, error);
+  }
+}
+
 static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
                           GCancellable *cancel, GError **error) {
   if (job->op == DESKTOP_DOWNLOAD) {
@@ -352,6 +476,11 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
   }
   gboolean rename = job->op == DESKTOP_REMOTE_RENAME;
   g_autoptr(GFile) root = g_mount_get_root(mount);
+  if (job->op == DESKTOP_REMOTE_COPY || job->op == DESKTOP_REMOTE_MOVE ||
+      job->op == DESKTOP_REMOTE_DELETE) {
+    between_servers(job, file, root, cancel, error);
+    return;
+  }
   g_autoptr(GFile) directory = rename ? g_file_get_parent(file) : g_object_ref(file);
   if (!directory ||
       (!g_file_equal(directory, root) && !g_file_has_prefix(directory, root))) {
@@ -525,6 +654,12 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
           !strcmp(job->name, ".") || !strcmp(job->name, "..")) {
         free_network_job(job);
         return status(r, "invalid", "Enter a single file or folder name");
+      }
+    } else if (op == DESKTOP_REMOTE_COPY || op == DESKTOP_REMOTE_MOVE) {
+      job->name = checked_text(r, option, 8192);
+      if (network_kind(job->name) != NETWORK_SERVER) {
+        free_network_job(job);
+        return status(r, "invalid", "Select a mounted destination");
       }
     } else if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD) {
       char path[ZX_FS_PATH_CAPACITY];

@@ -59,6 +59,34 @@ for (const entry of check.locations) {
   const rename = run({ op: "renameRemote", uri: entry.uri, name: "uploaded.txt" });
   if (!rename.ok) throw rename.message;
 }
-console.log(
-  "WebDAV mount, nested enumeration, download and duplicate protection passed"
-);
+const docs = top.locations[0].uri;
+const destination = check.locations.find((entry) => entry.name === "New folder");
+if (!destination) throw "Missing destination";
+const duplicate = run({ op: "copyRemote", uri: docs, destination: destination.uri });
+if (!duplicate.ok) throw duplicate.message;
+if (run({ op: "copyRemote", uri: docs, destination: destination.uri }).ok)
+  throw "Replaced copy";
+if (run({ op: "copyRemote", uri: docs, destination: docs }).ok)
+  throw "Copied into itself";
+if (run({ op: "moveRemote", uri: docs, destination: "file:///tmp" }).ok)
+  throw "Accepted local destination";
+const copyList = run({ op: "browseMounted", uri: destination.uri });
+if (!copyList.ok || copyList.locations.length !== 1) throw JSON.stringify(copyList);
+const copied = copyList.locations[0].uri;
+const copiedFiles = run({ op: "browseMounted", uri: copied });
+if (!copiedFiles.ok || copiedFiles.locations[0].size !== 11)
+  throw JSON.stringify(copiedFiles);
+const move = run({
+  op: "moveRemote",
+  uri: copiedFiles.locations[0].uri,
+  destination: destination.uri
+});
+if (!move.ok) throw move.message;
+const afterMove = run({ op: "browseMounted", uri: copied });
+if (!afterMove.ok || afterMove.locations.length !== 0) throw "Move retained original";
+if (run({ op: "deleteRemote", uri: root }).ok) throw "Deleted root";
+const remove = run({ op: "deleteRemote", uri: destination.uri });
+if (!remove.ok) throw remove.message;
+const final = run({ op: "browseMounted", uri: root });
+if (!final.ok || final.locations.length !== 2) throw JSON.stringify(final);
+console.log("WebDAV transfer, move, recursive deletion and conflict checks passed");

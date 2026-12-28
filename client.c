@@ -173,6 +173,15 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("renameRemote"))) {
     return DESKTOP_REMOTE_RENAME;
   }
+  if (zxv_equal(op, zxv_string("copyRemote"))) {
+    return DESKTOP_REMOTE_COPY;
+  }
+  if (zxv_equal(op, zxv_string("moveRemote"))) {
+    return DESKTOP_REMOTE_MOVE;
+  }
+  if (zxv_equal(op, zxv_string("deleteRemote"))) {
+    return DESKTOP_REMOTE_DELETE;
+  }
   if (zxv_equal(op, zxv_string("browseNetwork"))) {
     return DESKTOP_NETWORK_BROWSE;
   }
@@ -278,6 +287,11 @@ zx_value desktop_request(zx_value request) {
       option = zxv_get(request, zxv_string("name"));
       if (!text(option, 8192)) {
         return failure("invalid", "Expected a name");
+      }
+    } else if (op == DESKTOP_REMOTE_COPY || op == DESKTOP_REMOTE_MOVE) {
+      option = zxv_get(request, zxv_string("destination"));
+      if (!text(option, 8192)) {
+        return failure("invalid", "Expected a server destination");
       }
     } else if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD) {
       option =

@@ -37,8 +37,9 @@ with tempfile.TemporaryDirectory() as work:
         assert len(list((root/'Downloads').iterdir())) == 1
         if 'tests/webdav.ts' in sys.argv[-1]:
             assert (share/'uploaded.txt').read_text() == 'from WebDAV'
-            assert (share/'New folder').is_dir()
-            assert len(list(share.iterdir())) == 3
+            assert not (share/'New folder').exists()
+            assert (share/'Documents'/'file name.txt').read_text() == 'from WebDAV'
+            assert len(list(share.iterdir())) == 2
     finally:
         loop.quit()
         thread.join()
