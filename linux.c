@@ -27,6 +27,7 @@ typedef struct {
 typedef struct {
   struct ExtensionSession *extensions;
   DeviceOperation *job;
+  GTask *network;
   gboolean full_root;
   ZxRuntime *runtime;
   int root;
@@ -714,28 +715,7 @@ static ZxValue device_state(Desktop *desktop) {
   return result;
 }
 
-static GFile *network_location(ZxRuntime *r, ZxValue location) {
-  char *text = checked_text(r, location, 8192);
-  if (!text) {
-    return NULL;
-  }
-  GUri *uri = g_uri_parse(text, G_URI_FLAGS_HAS_PASSWORD, NULL);
-  GFile *file = NULL;
-  if (uri && g_uri_get_host(uri) && *g_uri_get_host(uri) && !g_uri_get_password(uri) &&
-      !g_uri_get_query(uri) && !g_uri_get_fragment(uri)) {
-    const char *scheme = g_uri_get_scheme(uri);
-    if (!strcmp(scheme, "sftp") || !strcmp(scheme, "smb") || !strcmp(scheme, "ftp") ||
-        !strcmp(scheme, "ftps") || !strcmp(scheme, "dav") || !strcmp(scheme, "davs") ||
-        !strcmp(scheme, "afp") || !strcmp(scheme, "nfs")) {
-      file = g_file_new_for_uri(text);
-    }
-  }
-  if (uri) {
-    g_uri_unref(uri);
-  }
-  free(text);
-  return file;
-}
+#include "network.h"
 
 static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
                        ZxValue location) {
@@ -864,7 +844,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_FORGET_RECENT &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_NETWORK_CANCEL &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -881,7 +861,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     }
     if (desktop->root >= 0) {
       if (desktop->full_root) {
-        flags |= DESKTOP_DEVICES;
+        flags |= DESKTOP_DEVICES | DESKTOP_NETWORK;
         if (flags & DESKTOP_DIALOG) {
           flags |= DESKTOP_HISTORY;
         }
@@ -913,6 +893,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   if (op >= DESKTOP_ACTION && !desktop->full_root) {
     return status(r, "denied",
                   "Desktop actions and device management require the full filesystem");
+  }
+  if (op >= DESKTOP_NETWORK_BROWSE) {
+    return network_request(desktop, op, location);
   }
   if (op >= DESKTOP_RECENT) {
     return recent_files(r, op, location);
@@ -979,6 +962,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
 
 static void dispose(void *data) {
   Desktop *desktop = data;
+  cancel_network(desktop);
   dispose_extensions(desktop->extensions);
   if (desktop->job) {
     DeviceOperation *job = desktop->job;

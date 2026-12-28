@@ -137,3 +137,26 @@ and xdotool installed. The test uses an isolated XDG configuration and display.
 GTK desktop history in descending history modification order. `forgetRecent` removes a path
 from history without changing the file. Both require a full Linux namespace
 and a GTK display. Clients must handle paths that have since disappeared.
+
+## Browse Network
+
+Check `desktopCapabilities().network` for full Linux desktop access. Start
+`desktopNetwork({op: "browseNetwork", uri: "network:///"})` and call
+`desktopNetwork({op: "pollNetwork"})` once per frame while `pending` is true.
+The completed snapshot has up to 512 `locations`. Display each `name`. Pass its
+`uri` back to `browseNetwork` when `browse` is true, otherwise pass it to
+`desktopDevice({op: "connect", uri})`. Refresh by starting a new request.
+`cancelNetwork` returns the `cancelled` error immediately and frees the single
+browse slot. Device operations have a separate slot.
+
+The portable C99 client validates requests and results. The Linux provider
+reuses system GIO (LGPL-2.1-or-later) and its installed GVfs backends for
+virtual network locations outside the local filesystem namespace. It enumerates
+on a cancellable worker, exposes supported SMB and local DNS-SD roots even on
+an empty network and uses GIO shortcut targets for servers and shares. Browsing
+an SMB server may mount its browser without prompting. Connect handles share
+authentication and DNS-SD WebDAV addresses.
+
+Run `sh tests/network.sh` with GVfs SMB and DNS-SD, Avahi and Python D-Bus
+installed. Private session buses isolate GVfs. Temporary Avahi records use only
+the loopback interface. The test opens no server connections.

@@ -34,6 +34,7 @@ static zx_value capabilities(zx_value flags) {
   zxv_set(result, zxv_string("newWindow"),
           zxv_boolean((bits & DESKTOP_NEW_WINDOW) != 0));
   zxv_set(result, zxv_string("activity"), zxv_boolean((bits & DESKTOP_ACTIVITY) != 0));
+  zxv_set(result, zxv_string("network"), zxv_boolean((bits & DESKTOP_NETWORK) != 0));
   zxv_set(result, zxv_string("devices"), zxv_boolean((bits & DESKTOP_DEVICES) != 0));
   zxv_set(result, zxv_string("recent"), zxv_boolean((bits & DESKTOP_HISTORY) != 0));
   zxv_set(result, zxv_string("actions"), zxv_boolean((bits & DESKTOP_DEVICES) != 0));
@@ -139,6 +140,15 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("forgetRecent"))) {
     return DESKTOP_FORGET_RECENT;
   }
+  if (zxv_equal(op, zxv_string("browseNetwork"))) {
+    return DESKTOP_NETWORK_BROWSE;
+  }
+  if (zxv_equal(op, zxv_string("pollNetwork"))) {
+    return DESKTOP_NETWORK_POLL;
+  }
+  if (zxv_equal(op, zxv_string("cancelNetwork"))) {
+    return DESKTOP_NETWORK_CANCEL;
+  }
   return -1;
 }
 
@@ -222,7 +232,12 @@ zx_value desktop_request(zx_value request) {
   zx_value uri = zxv_get(request, zxv_string("uri"));
   zx_value option = zxv_undefined();
   int link = !zxv_equal(uri, zxv_undefined());
-  if (op >= DESKTOP_RECENT) {
+  if (op >= DESKTOP_NETWORK_BROWSE) {
+    if (!zxv_equal(path, zxv_undefined()) || link != (op == DESKTOP_NETWORK_BROWSE) ||
+        (link && !text(uri, 8192))) {
+      return failure("invalid", "Expected a network browse request");
+    }
+  } else if (op >= DESKTOP_RECENT) {
     if (link || (op == DESKTOP_RECENT
                      ? !zxv_equal(path, zxv_undefined())
                      : (!text(path, 16383) || zxv_char_code(path, 0) != '/'))) {
@@ -343,6 +358,21 @@ zx_value desktop_request(zx_value request) {
         if (!text(zxv_get(names, zxv_number(i)), 16383)) {
           return failure("invalid", "Invalid name returned by extension");
         }
+      }
+    }
+  }
+  if (op >= DESKTOP_NETWORK_BROWSE) {
+    zx_value items = zxv_get(reply, zxv_string("locations"));
+    if (!is_boolean(zxv_get(reply, zxv_string("pending"))) || !zxv_is_array(items) ||
+        zxv_length(items) > 512) {
+      return failure("protocol", "Invalid network response");
+    }
+    for (int i = 0; i < zxv_length(items); i++) {
+      zx_value item = zxv_get(items, zxv_number(i));
+      if (!object(item) || !text(zxv_get(item, zxv_string("name")), 8192) ||
+          !text(zxv_get(item, zxv_string("uri")), 8192) ||
+          !is_boolean(zxv_get(item, zxv_string("browse")))) {
+        return failure("protocol", "Invalid network location");
       }
     }
   }

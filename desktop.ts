@@ -33,6 +33,7 @@ export type DesktopCapabilities = {
   choose: boolean;
   volumes: boolean;
   devices: boolean;
+  network: boolean;
   actions: boolean;
   extensions: boolean;
   recent: boolean;
@@ -49,6 +50,10 @@ export type DesktopDevice = {
   canUnmount: boolean;
   canEject: boolean;
 };
+export type NetworkLocation = { name: string; uri: string; browse: boolean };
+export type NetworkRequest =
+  { op: "browseNetwork"; uri: string } | { op: "pollNetwork" | "cancelNetwork" };
+export type NetworkState = { ok: true; pending: boolean; locations: NetworkLocation[] };
 export type DeviceRequest =
   | { op: "mount" | "unmount" | "eject"; device: number }
   | { op: "connect"; uri: string }
@@ -75,6 +80,7 @@ export type DesktopRequest =
   | ExtensionQuery
   | { op: "activateExtension"; id: number }
   | { op: "dismissExtensions" | "pumpExtensions" }
+  | NetworkRequest
   | DeviceRequest
   | { op: "action"; path: string; argv: string[] }
   | { op: "devices" }
@@ -110,6 +116,7 @@ export type DesktopResult =
   | ArtworkResult
   | ChoiceResult
   | DesktopActivity
+  | NetworkState
   | DeviceState
   | DeviceList
   | ExtensionList
@@ -140,6 +147,9 @@ export const chooseHandler = desktop_request as (
   request: { op: "choose" } & DesktopLocation
 ) => ChoiceResult | DesktopError;
 
+export const desktopNetwork = desktop_request as (
+  request: NetworkRequest
+) => NetworkState | DesktopError;
 export const desktopDevices = desktop_request as (request: {
   op: "devices";
 }) => DeviceList | DesktopError;
