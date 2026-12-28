@@ -36,6 +36,8 @@ static zx_value capabilities(zx_value flags) {
   zxv_set(result, zxv_string("activity"), zxv_boolean((bits & DESKTOP_ACTIVITY) != 0));
   zxv_set(result, zxv_string("devices"), zxv_boolean((bits & DESKTOP_DEVICES) != 0));
   zxv_set(result, zxv_string("actions"), zxv_boolean((bits & DESKTOP_DEVICES) != 0));
+  zxv_set(result, zxv_string("extensions"),
+          zxv_boolean((bits & DESKTOP_EXTENSIONS) != 0));
   return result;
 }
 
@@ -99,6 +101,36 @@ static int operation(zx_value op) {
   }
   if (zxv_equal(op, zxv_string("action"))) {
     return DESKTOP_ACTION;
+  }
+  if (zxv_equal(op, zxv_string("fileActions"))) {
+    return DESKTOP_FILE_ACTIONS;
+  }
+  if (zxv_equal(op, zxv_string("folderActions"))) {
+    return DESKTOP_FOLDER_ACTIONS;
+  }
+  if (zxv_equal(op, zxv_string("extensionSettings"))) {
+    return DESKTOP_PREFERENCES;
+  }
+  if (zxv_equal(op, zxv_string("propertyPages"))) {
+    return DESKTOP_PAGES;
+  }
+  if (zxv_equal(op, zxv_string("sendTo"))) {
+    return DESKTOP_SEND_TO;
+  }
+  if (zxv_equal(op, zxv_string("activateExtension"))) {
+    return DESKTOP_ACTIVATE;
+  }
+  if (zxv_equal(op, zxv_string("dismissExtensions"))) {
+    return DESKTOP_DISMISS;
+  }
+  if (zxv_equal(op, zxv_string("pumpExtensions"))) {
+    return DESKTOP_PUMP;
+  }
+  if (zxv_equal(op, zxv_string("renamers"))) {
+    return DESKTOP_RENAMERS;
+  }
+  if (zxv_equal(op, zxv_string("dropActions"))) {
+    return DESKTOP_DROP_ACTIONS;
   }
   return -1;
 }
@@ -183,7 +215,29 @@ zx_value desktop_request(zx_value request) {
   zx_value uri = zxv_get(request, zxv_string("uri"));
   zx_value option = zxv_undefined();
   int link = !zxv_equal(uri, zxv_undefined());
-  if (op >= DESKTOP_DEVICES_LIST) {
+  if (op >= DESKTOP_FILE_ACTIONS) {
+    if (op <= DESKTOP_SEND_TO) {
+      option = zxv_get(request, zxv_string("paths"));
+      if (!zxv_is_array(option) || zxv_length(option) > 512 ||
+          (op == DESKTOP_PREFERENCES ? zxv_length(option) != 0
+                                     : zxv_length(option) == 0) ||
+          (op == DESKTOP_DROP_ACTIONS && zxv_length(option) < 2) ||
+          (op == DESKTOP_FOLDER_ACTIONS && zxv_length(option) != 1)) {
+        return failure("invalid", "Invalid extension selection");
+      }
+      for (int i = 0; i < zxv_length(option); i++) {
+        zx_value item = zxv_get(option, zxv_number(i));
+        if (!text(item, 16383) || zxv_char_code(item, 0) != '/') {
+          return failure("invalid", "Expected absolute file paths");
+        }
+      }
+    } else if (op == DESKTOP_ACTIVATE) {
+      option = zxv_get(request, zxv_string("id"));
+      if (!valid_id(option)) {
+        return failure("invalid", "Invalid extension ID");
+      }
+    }
+  } else if (op >= DESKTOP_DEVICES_LIST) {
     if (!zxv_equal(path, zxv_undefined()) || link != (op == DESKTOP_CONNECT) ||
         (link && !text(uri, 8192))) {
       return failure("invalid", "Expected a device request or network URI");
@@ -266,12 +320,40 @@ zx_value desktop_request(zx_value request) {
   if (!zxv_equal(ok, zxv_boolean(1))) {
     return failure("protocol", "Missing desktop status");
   }
+  if (op == DESKTOP_ACTIVATE) {
+    zx_value names = zxv_get(reply, zxv_string("names"));
+    if (!zxv_equal(names, zxv_undefined())) {
+      if (!zxv_is_array(names) || zxv_length(names) > 512) {
+        return failure("protocol", "Invalid rename results");
+      }
+      for (int i = 0; i < zxv_length(names); i++) {
+        if (!text(zxv_get(names, zxv_number(i)), 16383)) {
+          return failure("invalid", "Invalid name returned by extension");
+        }
+      }
+    }
+  }
   if (op == DESKTOP_DEVICES_LIST &&
       !valid_devices(zxv_get(reply, zxv_string("devices")))) {
     return failure("protocol", "Invalid device list");
   }
-  if (op >= DESKTOP_MOUNT && (!is_boolean(zxv_get(reply, zxv_string("pending"))) ||
-                              !device_path(zxv_get(reply, zxv_string("path"))))) {
+  if (op >= DESKTOP_FILE_ACTIONS && op <= DESKTOP_SEND_TO) {
+    zx_value items = zxv_get(reply, zxv_string("items"));
+    if (!zxv_is_array(items) || zxv_length(items) > 512) {
+      return failure("protocol", "Invalid extension list");
+    }
+    for (int i = 0; i < zxv_length(items); i++) {
+      zx_value item = zxv_get(items, zxv_number(i));
+      if (!object(item) || !valid_id(zxv_get(item, zxv_string("id"))) ||
+          !text(zxv_get(item, zxv_string("name")), 8192) ||
+          !is_boolean(zxv_get(item, zxv_string("enabled")))) {
+        return failure("protocol", "Invalid extension item");
+      }
+    }
+  }
+  if (op >= DESKTOP_MOUNT && op <= DESKTOP_DEVICE_CANCEL &&
+      (!is_boolean(zxv_get(reply, zxv_string("pending"))) ||
+       !device_path(zxv_get(reply, zxv_string("path"))))) {
     return failure("protocol", "Invalid device operation state");
   }
   if (op == DESKTOP_ACTIVITY_SAMPLE) {

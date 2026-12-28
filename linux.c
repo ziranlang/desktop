@@ -25,6 +25,7 @@ typedef struct {
 } DeviceOperation;
 
 typedef struct {
+  struct ExtensionSession *extensions;
   DeviceOperation *job;
   gboolean full_root;
   ZxRuntime *runtime;
@@ -808,6 +809,8 @@ static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
   return device_state(desktop);
 }
 
+#include "extensions.h"
+
 static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   Desktop *desktop = state;
   if (request.type != ZX_ARRAY || request.heap->length != 5) {
@@ -816,7 +819,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_DEVICE_CANCEL &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_PUMP &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -834,6 +837,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     if (desktop->root >= 0) {
       if (desktop->full_root) {
         flags |= DESKTOP_DEVICES;
+        if ((flags & DESKTOP_DIALOG) && extensions_available()) {
+          flags |= DESKTOP_EXTENSIONS;
+        }
       }
       flags |= DESKTOP_FILES | DESKTOP_MOUNTS | DESKTOP_PREVIEWS;
       if (flags & DESKTOP_DIALOG) {
@@ -859,6 +865,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   if (op >= DESKTOP_ACTION && !desktop->full_root) {
     return status(r, "denied",
                   "Desktop actions and device management require the full filesystem");
+  }
+  if (op >= DESKTOP_FILE_ACTIONS) {
+    return extension_request(desktop, op, option);
   }
   if (op >= DESKTOP_DEVICES_LIST) {
     if (!!args[3].number != (op == DESKTOP_CONNECT)) {
@@ -919,6 +928,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
 
 static void dispose(void *data) {
   Desktop *desktop = data;
+  dispose_extensions(desktop->extensions);
   if (desktop->job) {
     DeviceOperation *job = desktop->job;
     if (job->done) {

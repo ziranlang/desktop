@@ -108,3 +108,27 @@ mounts, authentication and process launch. The process module's spawn API lacks
 a per-launch working directory. No upstream sources or new dependencies were added.
 `tests/devices.ts` covers full and restricted roots. Set `GIO_USE_VFS=local` and
 `ZX_TEST_LOCAL_GIO=1` to exercise an unavailable backend without network access.
+
+## File manager extensions
+
+Linux with full filesystem access discovers installed Thunarx 3 providers when
+`desktopCapabilities().extensions` is true. The desktop service dynamically
+loads the system library. `desktopExtensions({op: "fileActions", paths: ["/tmp/example.zip"]})`
+returns menu labels, sensitivity and IDs for this selection. `folderActions`
+takes one directory, `dropActions` takes the destination followed by source
+paths, `propertyPages` and `renamers` take selected paths and `extensionSettings`
+takes an empty list. `sendTo` reads the XDG `Thunar/sendto` desktop entries
+through GIO independently of Thunarx. The maximum selection is 512 paths.
+
+Use `activateExtension({op: "activateExtension", id})` on a chosen item.
+Renamers return proposed `names` in selection order. The caller previews,
+validates and commits them. Native property pages and configuration widgets
+belong to the installed plugin. A new query, activation or `dismissExtensions`
+expires the previous menu. Call `pumpExtensions` while plugin windows are active.
+
+The provider uses the public Thunarx 3 interface (4.20.2, LGPL-2.0-or-later),
+GModule, GTK and GIO. Only Linux requires the host adapter. No plugin sources
+or libraries are bundled. The portable C99 client validates selections,
+results and identifiers. From Projects run `sh ziran/ziran/modules/desktop/tests/extensions.sh`
+with Thunarx, the archive, renamer, custom-action and image plugins, ImageMagick
+and xdotool installed. The test uses an isolated XDG configuration and display.

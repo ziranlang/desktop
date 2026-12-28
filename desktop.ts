@@ -34,6 +34,7 @@ export type DesktopCapabilities = {
   volumes: boolean;
   devices: boolean;
   actions: boolean;
+  extensions: boolean;
   links: boolean;
   newWindow: boolean;
   activity: boolean;
@@ -53,7 +54,23 @@ export type DeviceRequest =
   | { op: "pollDevice" | "cancelDevice" };
 export type DeviceState = { ok: true; pending: boolean; path: string };
 export type DeviceList = { ok: true; devices: DesktopDevice[] };
+export type ExtensionQuery = {
+  op:
+    | "fileActions"
+    | "folderActions"
+    | "extensionSettings"
+    | "propertyPages"
+    | "renamers"
+    | "dropActions"
+    | "sendTo";
+  paths: string[];
+};
+export type ExtensionItem = { id: number; name: string; enabled: boolean };
+export type ExtensionList = { ok: true; items: ExtensionItem[] };
 export type DesktopRequest =
+  | ExtensionQuery
+  | { op: "activateExtension"; id: number }
+  | { op: "dismissExtensions" | "pumpExtensions" }
   | DeviceRequest
   | { op: "action"; path: string; argv: string[] }
   | { op: "devices" }
@@ -90,6 +107,7 @@ export type DesktopResult =
   | DesktopActivity
   | DeviceState
   | DeviceList
+  | ExtensionList
   | { ok: true };
 
 /** Paths use the reversible absolute virtual spelling returned by namespace. */
@@ -120,3 +138,12 @@ export const desktopDevices = desktop_request as (request: {
 export const desktopDevice = desktop_request as (
   request: DeviceRequest
 ) => DeviceState | DesktopError;
+
+export const desktopExtensions = desktop_request as (
+  request: ExtensionQuery
+) => ExtensionList | DesktopError;
+
+export const activateExtension = desktop_request as (request: {
+  op: "activateExtension";
+  id: number;
+}) => { ok: true; names?: string[] } | DesktopError;
