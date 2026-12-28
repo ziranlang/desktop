@@ -158,6 +158,12 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("forgetRecent"))) {
     return DESKTOP_FORGET_RECENT;
   }
+  if (zxv_equal(op, zxv_string("browseMounted"))) {
+    return DESKTOP_MOUNTED_BROWSE;
+  }
+  if (zxv_equal(op, zxv_string("download"))) {
+    return DESKTOP_DOWNLOAD;
+  }
   if (zxv_equal(op, zxv_string("browseNetwork"))) {
     return DESKTOP_NETWORK_BROWSE;
   }
@@ -219,6 +225,11 @@ static int device_path(zx_value path) {
          (text(path, 16383) && zxv_char_code(path, 0) == '/');
 }
 
+static int optional_uri(zx_value object_value) {
+  zx_value uri = zxv_get(object_value, zxv_string("uri"));
+  return zxv_equal(uri, zxv_undefined()) || text(uri, 8192);
+}
+
 static int valid_devices(zx_value items) {
   if (!zxv_is_array(items) || zxv_length(items) > 256) {
     return 0;
@@ -226,7 +237,7 @@ static int valid_devices(zx_value items) {
   for (int i = 0; i < zxv_length(items); i++) {
     zx_value device = zxv_get(items, zxv_number(i));
     if (!object(device) || !valid_id(zxv_get(device, zxv_string("id"))) ||
-        !text(zxv_get(device, zxv_string("name")), 8192) ||
+        !text(zxv_get(device, zxv_string("name")), 8192) || !optional_uri(device) ||
         !device_path(zxv_get(device, zxv_string("path"))) ||
         !is_boolean(zxv_get(device, zxv_string("mounted"))) ||
         !is_boolean(zxv_get(device, zxv_string("canMount"))) ||
@@ -250,7 +261,17 @@ zx_value desktop_request(zx_value request) {
   zx_value uri = zxv_get(request, zxv_string("uri"));
   zx_value option = zxv_undefined();
   int link = !zxv_equal(uri, zxv_undefined());
-  if (op >= DESKTOP_INSPECT_LAUNCHER) {
+  if (op >= DESKTOP_MOUNTED_BROWSE) {
+    if (!zxv_equal(path, zxv_undefined()) || !text(uri, 8192)) {
+      return failure("invalid", "Expected a mounted address");
+    }
+    if (op == DESKTOP_DOWNLOAD) {
+      option = zxv_get(request, zxv_string("directory"));
+      if (!text(option, 16383) || zxv_char_code(option, 0) != '/') {
+        return failure("invalid", "Expected a local directory");
+      }
+    }
+  } else if (op >= DESKTOP_INSPECT_LAUNCHER) {
     if (link || !text(path, 16383) || zxv_char_code(path, 0) != '/') {
       return failure("invalid", "Expected a local launcher");
     }
@@ -389,7 +410,7 @@ zx_value desktop_request(zx_value request) {
       }
     }
   }
-  if (op >= DESKTOP_INSPECT_LAUNCHER) {
+  if (op >= DESKTOP_INSPECT_LAUNCHER && op <= DESKTOP_EDIT_LAUNCHER) {
     if (op == DESKTOP_INSPECT_LAUNCHER &&
         (!text(zxv_get(reply, zxv_string("command")), 16383) ||
          !text(zxv_get(reply, zxv_string("version")), 64))) {
@@ -407,14 +428,17 @@ zx_value desktop_request(zx_value request) {
   } else if (op >= DESKTOP_NETWORK_BROWSE) {
     zx_value items = zxv_get(reply, zxv_string("locations"));
     if (!is_boolean(zxv_get(reply, zxv_string("pending"))) || !zxv_is_array(items) ||
-        zxv_length(items) > 512) {
+        zxv_length(items) > 16384) {
       return failure("protocol", "Invalid network response");
     }
     for (int i = 0; i < zxv_length(items); i++) {
       zx_value item = zxv_get(items, zxv_number(i));
       if (!object(item) || !text(zxv_get(item, zxv_string("name")), 8192) ||
           !text(zxv_get(item, zxv_string("uri")), 8192) ||
-          !is_boolean(zxv_get(item, zxv_string("browse")))) {
+          !is_boolean(zxv_get(item, zxv_string("browse"))) ||
+          (!zxv_equal(zxv_get(item, zxv_string("file")), zxv_undefined()) &&
+           (!is_boolean(zxv_get(item, zxv_string("file"))) ||
+            !zxv_is_number(zxv_get(item, zxv_string("size")))))) {
         return failure("protocol", "Invalid network location");
       }
     }
@@ -450,7 +474,7 @@ zx_value desktop_request(zx_value request) {
     }
   }
   if (op >= DESKTOP_MOUNT && op <= DESKTOP_DEVICE_CANCEL &&
-      (!is_boolean(zxv_get(reply, zxv_string("pending"))) ||
+      (!is_boolean(zxv_get(reply, zxv_string("pending"))) || !optional_uri(reply) ||
        !device_path(zxv_get(reply, zxv_string("path"))))) {
     return failure("protocol", "Invalid device operation state");
   }

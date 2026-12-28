@@ -20,7 +20,7 @@ typedef struct {
   DesktopCommand op;
   GCancellable *cancel;
   GError *error;
-  char *path;
+  char *path, *uri;
   gboolean done, detached;
 } DeviceOperation;
 
@@ -647,6 +647,16 @@ static guint device_id(GObject *object) {
   return id;
 }
 
+#include "network.h"
+
+static char *mount_uri(GFile *file) {
+  char *uri = g_file_get_uri(file);
+  if (network_kind(uri) != NETWORK_SERVER) {
+    g_clear_pointer(&uri, g_free);
+  }
+  return uri;
+}
+
 static char *device_path(GMount *mount) {
   GFile *root = g_mount_get_root(mount);
   char *path = g_file_get_path(root);
@@ -657,6 +667,7 @@ static char *device_path(GMount *mount) {
 static void release_operation(DeviceOperation *job) {
   g_object_unref(job->cancel);
   g_free(job->path);
+  g_free(job->uri);
   g_clear_error(&job->error);
   g_free(job);
 }
@@ -669,6 +680,9 @@ static void device_done(GObject *object, GAsyncResult *result, gpointer data) {
         g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_ALREADY_MOUNTED)) {
       g_clear_error(error);
       job->path = g_file_get_path(G_FILE(object));
+      if (!job->path) {
+        job->uri = mount_uri(G_FILE(object));
+      }
     }
   } else if (job->op == DESKTOP_MOUNT) {
     if (g_volume_mount_finish(G_VOLUME(object), result, error)) {
@@ -686,7 +700,7 @@ static void device_done(GObject *object, GAsyncResult *result, gpointer data) {
     g_volume_eject_with_operation_finish(G_VOLUME(object), result, error);
   }
   if ((job->op == DESKTOP_CONNECT || job->op == DESKTOP_MOUNT) && !*error &&
-      (!job->path || strlen(job->path) >= ZX_FS_PATH_CAPACITY)) {
+      !job->uri && (!job->path || strlen(job->path) >= ZX_FS_PATH_CAPACITY)) {
     g_set_error_literal(
         error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
         "Mounted location has no accessible filesystem path. Check GVfs FUSE support.");
@@ -706,6 +720,9 @@ static ZxValue device_state(Desktop *desktop) {
   ZxValue result = status(r, NULL, NULL);
   put(r, result, "pending", zx_boolean(!job->done));
   put(r, result, "path", job->path ? fs_display(r, job->path) : zx_utf8(r, ""));
+  if (job->uri) {
+    put(r, result, "uri", zx_utf8(r, job->uri));
+  }
   if (job->done) {
     if (job->error) {
       result = gio_error(r, g_steal_pointer(&job->error));
@@ -716,7 +733,6 @@ static ZxValue device_state(Desktop *desktop) {
   return result;
 }
 
-#include "network.h"
 #include "file-manager.h"
 
 static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
@@ -784,6 +800,13 @@ static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
         put(r, item, "id", zx_number(id));
         put(r, item, "name", zx_utf8(r, name));
         put(r, item, "path", path ? fs_display(r, path) : zx_utf8(r, ""));
+        if (mount && !path) {
+          g_autoptr(GFile) root = g_mount_get_root(mount);
+          g_autofree char *uri = mount_uri(root);
+          if (uri) {
+            put(r, item, "uri", zx_utf8(r, uri));
+          }
+        }
         put(r, item, "mounted", zx_boolean(mount != NULL));
         put(r, item, "canMount", zx_boolean(can_mount));
         put(r, item, "canUnmount", zx_boolean(can_unmount));
@@ -847,7 +870,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_EDIT_LAUNCHER &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_DOWNLOAD &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -903,14 +926,14 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     return status(r, "denied",
                   "Desktop actions and device management require the full filesystem");
   }
-  if (op >= DESKTOP_INSPECT_LAUNCHER) {
+  if (op >= DESKTOP_INSPECT_LAUNCHER && op <= DESKTOP_EDIT_LAUNCHER) {
     return launcher_request(desktop, op, location, option);
   }
   if (op == DESKTOP_MANAGER_POLL) {
     return fm_poll(desktop);
   }
   if (op >= DESKTOP_NETWORK_BROWSE) {
-    return network_request(desktop, op, location);
+    return network_request(desktop, op, location, option);
   }
   if (op >= DESKTOP_RECENT) {
     return recent_files(r, op, location);

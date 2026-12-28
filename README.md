@@ -95,7 +95,7 @@ a GVfs FUSE path for ordinary namespace operations.
 
 Each runtime supports one device operation at a time. While `pending` is true,
 call `pollDevice` once per frame, including after `cancelDevice`. Completion
-returns a path for mounts and connections or an explicit error. A device with
+returns a local path or, for connections without FUSE, a mounted `uri`. A device with
 an empty path can still be unmounted if `canUnmount` is set.
 
 `desktopRequest({op: "action", path: "/tmp", argv: ["ls", "-l"]})` launches a
@@ -162,3 +162,16 @@ installed. Private session buses isolate GVfs. Temporary Avahi records use only
 the loopback interface. The test opens no server connections.
 
 On a full Linux root, `inspectLauncher` returns the GIO command and a content version for a regular `.desktop` application file up to 256 KiB. Show the command and ask the user before sending `runLauncher` with that version. GIO launches from the checked snapshot. The provider leaves file permissions unchanged. `editLauncher` opens the Xfce editor when `launcherEditor` is available.
+
+### Mounted network folders
+
+With full desktop access, use `desktopNetwork({op: "browseMounted", uri})`
+for an already mounted GVfs server. A directory has `browse` set. A regular
+file has `file` and its byte `size`. The provider lists up to 16,384 items
+and reports an error for larger folders. It skips symbolic links.
+`desktopNetwork({op: "download", uri, directory})` saves one regular file
+under its existing name in an absolute local directory. The worker holds
+that directory open and publishes a complete file without replacing any
+existing entry. Both requests share the network poll and cancellation API.
+Run `tests/webdav.py` with system Python, libphodav 3, PyGObject and GVfs,
+passing the Ziran runner, `run` and `tests/webdav.ts` from the Projects root.

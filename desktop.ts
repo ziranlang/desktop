@@ -48,20 +48,29 @@ export type DesktopDevice = {
   id: number;
   name: string;
   path: string;
+  uri?: string;
   mounted: boolean;
   canMount: boolean;
   canUnmount: boolean;
   canEject: boolean;
 };
-export type NetworkLocation = { name: string; uri: string; browse: boolean };
+export type NetworkLocation = {
+  name: string;
+  uri: string;
+  browse: boolean;
+  file?: boolean;
+  size?: number;
+};
 export type NetworkRequest =
-  { op: "browseNetwork"; uri: string } | { op: "pollNetwork" | "cancelNetwork" };
+  | { op: "browseNetwork" | "browseMounted"; uri: string }
+  | { op: "download"; uri: string; directory: string }
+  | { op: "pollNetwork" | "cancelNetwork" };
 export type NetworkState = { ok: true; pending: boolean; locations: NetworkLocation[] };
 export type DeviceRequest =
   | { op: "mount" | "unmount" | "eject"; device: number }
   | { op: "connect"; uri: string }
   | { op: "pollDevice" | "cancelDevice" };
-export type DeviceState = { ok: true; pending: boolean; path: string };
+export type DeviceState = { ok: true; pending: boolean; path: string; uri?: string };
 export type DeviceList = { ok: true; devices: DesktopDevice[] };
 export type ExtensionQuery = {
   op:
