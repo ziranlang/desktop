@@ -34,6 +34,7 @@ export type DesktopCapabilities = {
   volumes: boolean;
   devices: boolean;
   network: boolean;
+  fileManager: boolean;
   actions: boolean;
   extensions: boolean;
   recent: boolean;
@@ -74,7 +75,14 @@ export type ExtensionQuery = {
 export type ExtensionItem = { id: number; name: string; enabled: boolean };
 export type ExtensionList = { ok: true; items: ExtensionItem[] };
 export type RecentFiles = { ok: true; paths: string[] };
+export type FileManagerEvent = {
+  ok: true;
+  active: boolean;
+  method: "" | "ShowFolders" | "ShowItems" | "ShowItemProperties";
+  paths: string[];
+};
 export type DesktopRequest =
+  | { op: "pollFileManager" }
   | { op: "recent" }
   | { op: "forgetRecent"; path: string }
   | ExtensionQuery
@@ -110,6 +118,7 @@ export type DesktopActivity = {
 export type DesktopResult =
   | DesktopError
   | DesktopCapabilities
+  | FileManagerEvent
   | RecentFiles
   | HandlerResult
   | VolumeResult
@@ -165,3 +174,8 @@ export const activateExtension = desktop_request as (request: {
   op: "activateExtension";
   id: number;
 }) => { ok: true; names?: string[] } | DesktopError;
+
+/** Opt into local file-manager requests for the lifetime of this client. */
+export const pollFileManager = desktop_request as (request: {
+  op: "pollFileManager";
+}) => FileManagerEvent | DesktopError;

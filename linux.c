@@ -28,6 +28,7 @@ typedef struct {
   struct ExtensionSession *extensions;
   DeviceOperation *job;
   GTask *network;
+  struct FileManager *manager;
   gboolean full_root;
   ZxRuntime *runtime;
   int root;
@@ -716,6 +717,7 @@ static ZxValue device_state(Desktop *desktop) {
 }
 
 #include "network.h"
+#include "file-manager.h"
 
 static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
                        ZxValue location) {
@@ -844,7 +846,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_NETWORK_CANCEL &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_MANAGER_POLL &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -861,7 +863,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     }
     if (desktop->root >= 0) {
       if (desktop->full_root) {
-        flags |= DESKTOP_DEVICES | DESKTOP_NETWORK;
+        flags |= DESKTOP_DEVICES | DESKTOP_NETWORK | DESKTOP_MANAGER;
         if (flags & DESKTOP_DIALOG) {
           flags |= DESKTOP_HISTORY;
         }
@@ -893,6 +895,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   if (op >= DESKTOP_ACTION && !desktop->full_root) {
     return status(r, "denied",
                   "Desktop actions and device management require the full filesystem");
+  }
+  if (op == DESKTOP_MANAGER_POLL) {
+    return fm_poll(desktop);
   }
   if (op >= DESKTOP_NETWORK_BROWSE) {
     return network_request(desktop, op, location);
@@ -962,6 +967,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
 
 static void dispose(void *data) {
   Desktop *desktop = data;
+  if (desktop->manager) {
+    g_bus_unown_name(desktop->manager->owner);
+  }
   cancel_network(desktop);
   dispose_extensions(desktop->extensions);
   if (desktop->job) {
