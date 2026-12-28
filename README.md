@@ -169,9 +169,11 @@ With full desktop access, use `desktopNetwork({op: "browseMounted", uri})`
 for an already mounted GVfs server. A directory has `browse` set. A regular
 file has `file` and its byte `size`. The provider lists up to 16,384 items
 and reports an error for larger folders. It skips symbolic links.
-`desktopNetwork({op: "download", uri, directory})` saves one regular file
+`desktopNetwork({op: "download", uri, directory})` saves a regular file or folder tree
 under its existing name in an absolute local directory. The worker holds
 that directory open and publishes a complete file without replacing any
-existing entry. Use `upload` with a destination folder `uri` and absolute local `source` to upload a regular file. The provider stages the upload in the selected folder before moving it into place. `createRemoteFolder` accepts the parent `uri` and a single `name`. `renameRemote` takes the item `uri` and a new `name` in the same folder. Transfers and renames never request overwrite and require native server moves for publication. All requests share the network poll and cancellation API.
+existing entry. Use `upload` with a destination folder `uri` and absolute local `source` to upload a file or folder tree. The provider stages the upload in the selected folder before moving it into place. `createRemoteFolder` accepts the parent `uri` and a single `name`. `renameRemote` takes the item `uri` and a new `name` in the same folder. Transfers and renames never request overwrite and require native server moves for publication. All requests share the network poll and cancellation API.
 Run `tests/webdav.py` with system Python, libphodav 3, PyGObject and GVfs,
 passing the Ziran runner, `run` and `tests/webdav.ts` from the Projects root.
+
+Folder transfers include hidden files and empty directories. They never merge into existing folders and stop at links, special files or 128 levels of directories. Each completed file remains available on error or cancellation. Run `sh tests/transfer.sh` for a round trip through a temporary WebDAV share, duplicate checks, link rejection and cancellation.

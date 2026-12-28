@@ -1,3 +1,5 @@
+#include <dirent.h>
+
 /* Linux GIO provider. Only the polling thread touches ZX values. */
 typedef enum { NETWORK_INVALID, NETWORK_FOLDER, NETWORK_SERVER } NetworkKind;
 
@@ -114,7 +116,7 @@ static void free_network_job(gpointer data) {
 
 /* Keep the receiving directory open while the remote read is pending. Only
  * publish a complete file and never replace an existing destination. */
-static void download_file(GFile *file, int folder, GCancellable *cancel,
+static void download_item(GFile *file, int folder, unsigned depth, GCancellable *cancel,
                           GError **error) {
   g_autofree char *name = g_file_get_basename(file);
   if (!name || !*name || strchr(name, '/') || !strcmp(name, ".") ||
@@ -129,11 +131,55 @@ static void download_file(GFile *file, int folder, GCancellable *cancel,
   if (!info) {
     return;
   }
-  if (g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_STANDARD_TYPE) !=
-          G_FILE_TYPE_REGULAR ||
-      g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)) {
-    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_REGULAR_FILE,
-                        "Select a regular file to download");
+  GFileType type =
+      g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_STANDARD_TYPE);
+  if (g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
+      (type != G_FILE_TYPE_REGULAR && type != G_FILE_TYPE_DIRECTORY)) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                        "Cannot download links or special files");
+    return;
+  }
+  if (type == G_FILE_TYPE_DIRECTORY) {
+    if (depth >= 128) {
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TOO_MANY_LINKS,
+                          "Folder nesting limit reached");
+      return;
+    }
+    g_autoptr(GFileEnumerator) children = g_file_enumerate_children(
+        file, "standard::name", G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+    if (!children) {
+      return;
+    }
+    if (mkdirat(folder, name, 0700)) {
+      int issue = errno;
+      g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
+                          g_strerror(issue));
+      return;
+    }
+    int target = openat(folder, name, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (target < 0) {
+      int issue = errno;
+      g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
+                          g_strerror(issue));
+      return;
+    }
+    while (!*error && !g_cancellable_set_error_if_cancelled(cancel, error)) {
+      GFile *child = NULL;
+      if (!g_file_enumerator_iterate(children, NULL, &child, cancel, error) || !child) {
+        break;
+      }
+      g_autoptr(GFile) parent = g_file_get_parent(child);
+      if (!parent || !g_file_equal(parent, file)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME,
+                            "Invalid server child location");
+        break;
+      }
+      download_item(child, target, depth + 1, cancel, error);
+    }
+    close(target);
+    if (*error && !depth) {
+      g_prefix_error(error, "Incomplete download of %s: ", name);
+    }
     return;
   }
   g_autoptr(GFileInputStream) in = g_file_read(file, cancel, error);
@@ -149,10 +195,10 @@ static void download_file(GFile *file, int folder, GCancellable *cancel,
     return;
   }
   int issue = 0;
-  char buffer[65536];
+  g_autofree char *buffer = g_malloc(65536);
   while (!issue) {
     gssize count =
-        g_input_stream_read(G_INPUT_STREAM(in), buffer, sizeof buffer, cancel, error);
+        g_input_stream_read(G_INPUT_STREAM(in), buffer, 65536, cancel, error);
     if (count <= 0) {
       break;
     }
@@ -191,10 +237,117 @@ static void download_file(GFile *file, int folder, GCancellable *cancel,
   }
 }
 
+/* Publish each file independently. A failed directory transfer leaves completed
+ * children intact and never merges into a pre-existing directory. */
+static void upload_item(int fd, GFile *directory, GFile *target, unsigned depth,
+                        GCancellable *cancel, GError **error) {
+  struct stat st;
+  if (fstat(fd, &st)) {
+    int issue = errno;
+    g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
+                        g_strerror(issue));
+    return;
+  }
+  if (S_ISDIR(st.st_mode)) {
+    if (depth >= 128) {
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TOO_MANY_LINKS,
+                          "Folder nesting limit reached");
+      return;
+    }
+    int scan = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *children = scan < 0 ? NULL : fdopendir(scan);
+    if (!children) {
+      int issue = errno;
+      if (scan >= 0) {
+        close(scan);
+      }
+      g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
+                          g_strerror(issue));
+      return;
+    }
+    if (!g_file_make_directory(target, cancel, error)) {
+      closedir(children);
+      return;
+    }
+    while (!*error && !g_cancellable_set_error_if_cancelled(cancel, error)) {
+      errno = 0;
+      struct dirent *entry = readdir(children);
+      if (!entry) {
+        int issue = errno;
+        if (issue) {
+          g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
+                              g_strerror(issue));
+        }
+        break;
+      }
+      const char *name = entry->d_name;
+      if (!strcmp(name, ".") || !strcmp(name, "..")) {
+        continue;
+      }
+      if (!g_utf8_validate(name, -1, NULL)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME,
+                            "Invalid UTF-8 filename");
+        break;
+      }
+      g_autofree char *path = g_strconcat("/", name, NULL);
+      int child = fs_open_rooted(fd, path);
+      if (child < 0) {
+        int issue = errno;
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(issue), "%s: %s", name,
+                    g_strerror(issue));
+        break;
+      }
+      g_autoptr(GFile) destination = g_file_get_child(target, name);
+      upload_item(child, target, destination, depth + 1, cancel, error);
+      close(child);
+    }
+    closedir(children);
+    if (*error && !depth) {
+      g_prefix_error(error, "Incomplete folder upload: ");
+    }
+    return;
+  }
+  GFileCopyFlags flags =
+      G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS;
+  /* Read the verified descriptor even if the original pathname changes. */
+  g_autofree char *uuid = g_uuid_string_random();
+  g_autofree char *name = g_strconcat(".zx-upload-", uuid, NULL);
+  g_autoptr(GFile) stage = g_file_get_child(directory, name);
+  g_autoptr(GFileOutputStream) out =
+      g_file_create(stage, G_FILE_CREATE_NONE, cancel, error);
+  if (!out) {
+    return;
+  }
+  g_autofree char *buffer = g_malloc(65536);
+  while (!g_cancellable_set_error_if_cancelled(cancel, error)) {
+    ssize_t count = read(fd, buffer, 65536);
+    if (count == 0) {
+      break;
+    }
+    if (count < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      int issue = errno;
+      g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
+                          g_strerror(issue));
+      break;
+    }
+    if (!g_output_stream_write_all(G_OUTPUT_STREAM(out), buffer, count, NULL, cancel,
+                                   error)) {
+      break;
+    }
+  }
+  g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
+  if (*error || !g_file_move(stage, target, flags, cancel, NULL, NULL, error)) {
+    g_file_delete(stage, NULL, NULL);
+  }
+}
+
 static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
                           GCancellable *cancel, GError **error) {
   if (job->op == DESKTOP_DOWNLOAD) {
-    download_file(file, job->fd, cancel, error);
+    download_item(file, job->fd, 0, cancel, error);
     return;
   }
   gboolean rename = job->op == DESKTOP_REMOTE_RENAME;
@@ -222,39 +375,7 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     g_file_move(file, target, flags, cancel, NULL, NULL, error);
     return;
   }
-  /* Read the verified descriptor even if the original pathname changes. */
-  g_autofree char *uuid = g_uuid_string_random();
-  g_autofree char *name = g_strconcat(".zx-upload-", uuid, NULL);
-  g_autoptr(GFile) stage = g_file_get_child(directory, name);
-  g_autoptr(GFileOutputStream) out =
-      g_file_create(stage, G_FILE_CREATE_NONE, cancel, error);
-  if (!out) {
-    return;
-  }
-  char buffer[65536];
-  while (!g_cancellable_set_error_if_cancelled(cancel, error)) {
-    ssize_t count = read(job->fd, buffer, sizeof(buffer));
-    if (count == 0) {
-      break;
-    }
-    if (count < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      int issue = errno;
-      g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
-                          g_strerror(issue));
-      break;
-    }
-    if (!g_output_stream_write_all(G_OUTPUT_STREAM(out), buffer, count, NULL, cancel,
-                                   error)) {
-      break;
-    }
-  }
-  g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
-  if (*error || !g_file_move(stage, target, flags, cancel, NULL, NULL, error)) {
-    g_file_delete(stage, NULL, NULL);
-  }
+  upload_item(job->fd, directory, target, 0, cancel, error);
 }
 
 static void browse_worker(GTask *task, gpointer source, gpointer data,
@@ -415,7 +536,7 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
           issue = errno;
         } else if (op == DESKTOP_UPLOAD) {
           job->name = g_path_get_basename(path);
-          if (!S_ISREG(st.st_mode) || !g_utf8_validate(job->name, -1, NULL)) {
+          if (!strcmp(path, "/") || !g_utf8_validate(job->name, -1, NULL)) {
             issue = EINVAL;
           }
         } else if (!S_ISDIR(st.st_mode)) {

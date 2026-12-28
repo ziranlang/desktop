@@ -1,0 +1,46 @@
+/* Exercise the worker's GIO and descriptor paths without a UI runtime. */
+#include "../linux.c"
+
+int main(void) {
+  g_autoptr(GCancellable) cancel = g_cancellable_new();
+  g_autoptr(GFile) root = g_file_new_for_uri(g_getenv("ZX_DAV"));
+  g_autoptr(GError) error = NULL;
+  mount_browser(root, cancel, &error);
+  g_assert_no_error(error);
+  g_autoptr(GFile) docs = g_file_get_child(root, "Documents");
+  g_autoptr(GFile) text = g_file_get_child(docs, "file name.txt");
+  g_autoptr(GFile) copy = g_file_get_child(root, "Copy");
+  int home = open(g_get_home_dir(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  g_assert_cmpint(home, >=, 0);
+  int downloads = fs_open_rooted(home, "/Downloads");
+  g_assert_cmpint(downloads, >=, 0);
+  download_item(text, downloads, 0, cancel, &error);
+  g_assert_no_error(error);
+  close(downloads);
+  download_item(docs, home, 0, cancel, &error);
+  g_assert_no_error(error);
+  download_item(docs, home, 0, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+  g_clear_error(&error);
+  int folder = fs_open_rooted(home, "/Documents");
+  g_assert_cmpint(folder, >=, 0);
+  upload_item(folder, root, copy, 0, cancel, &error);
+  g_assert_no_error(error);
+  upload_item(folder, root, copy, 0, cancel, &error);
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+  close(folder);
+  g_assert_cmpint(mkdirat(home, "Links", 0700), ==, 0);
+  g_assert_cmpint(symlinkat("../Downloads", home, "Links/shortcut"), ==, 0);
+  int links = fs_open_rooted(home, "/Links");
+  g_autoptr(GFile) blocked = g_file_get_child(root, "Links");
+  upload_item(links, root, blocked, 0, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_TOO_MANY_LINKS);
+  g_clear_error(&error);
+  close(links);
+  g_cancellable_cancel(cancel);
+  download_item(copy, home, 0, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  close(home);
+  return 0;
+}
