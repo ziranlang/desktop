@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Open mounted server documents with Linux applications that support URIs.
 - Record opened local files in Recent when Linux desktop privacy settings allow it.
 - Reopen server addresses and desktop locations in separate standalone windows on Linux.
 - Copy, move and permanently delete items within mounted servers, including folders.

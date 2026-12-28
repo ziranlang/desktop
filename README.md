@@ -171,6 +171,8 @@ With full desktop access, use `desktopNetwork({op: "browseMounted", uri})`
 for an already mounted GVfs server. A directory has `browse` set. A regular
 file has `file` and its byte `size`. The provider lists up to 16,384 items
 and reports an error for larger folders. It skips symbolic links.
+`desktopNetwork({op: "openRemote", uri})` opens a regular document on a mounted server with its default URI-capable application. It skips links and desktop launchers and never downloads a local copy itself.
+
 `desktopNetwork({op: "download", uri, directory})` saves a regular file or folder tree
 under its existing name in an absolute local directory. The worker holds
 that directory open and publishes a complete file without replacing any

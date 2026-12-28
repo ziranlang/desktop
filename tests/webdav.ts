@@ -36,6 +36,11 @@ if (
 )
   throw JSON.stringify(nested);
 const source = nested.locations[0].uri;
+if (run({ op: "openRemote", uri: top.locations[0].uri }).ok) throw "Opened directory";
+if (run({ op: "openRemote", uri: "file:///etc/hosts" }).ok)
+  throw "Opened local address";
+const opened = run({ op: "openRemote", uri: source });
+if (!opened.ok) throw opened.message;
 const copy = run({ op: "download", uri: source, directory });
 if (!copy.ok) throw copy.message;
 if (run({ op: "download", uri: source, directory }).ok) throw "Destination replaced";

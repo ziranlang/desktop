@@ -179,6 +179,9 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("moveRemote"))) {
     return DESKTOP_REMOTE_MOVE;
   }
+  if (zxv_equal(op, zxv_string("openRemote"))) {
+    return DESKTOP_REMOTE_OPEN;
+  }
   if (zxv_equal(op, zxv_string("deleteRemote"))) {
     return DESKTOP_REMOTE_DELETE;
   }

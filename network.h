@@ -470,6 +470,36 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
 
 static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
                           GCancellable *cancel, GError **error) {
+  if (job->op == DESKTOP_REMOTE_OPEN) {
+    g_autoptr(GFileInfo) info = g_file_query_info(
+        file, "standard::type,standard::content-type,standard::is-symlink",
+        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+    if (!info) {
+      return;
+    }
+    const char *mime =
+        g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE);
+    if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR ||
+        g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
+        !mime || g_content_type_is_a(mime, "application/x-desktop")) {
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                          "Select a regular document to open");
+      return;
+    }
+    g_autoptr(GAppInfo) app = g_app_info_get_default_for_type(mime, TRUE);
+    if (!app || !g_app_info_supports_uris(app)) {
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                          "No application can open this server address. Choose "
+                          "Download to save a local copy.");
+      return;
+    }
+    if (g_cancellable_set_error_if_cancelled(cancel, error)) {
+      return;
+    }
+    GList urls = {.data = job->uri};
+    g_app_info_launch_uris(app, &urls, NULL, error);
+    return;
+  }
   if (job->op == DESKTOP_DOWNLOAD) {
     download_item(file, job->fd, 0, cancel, error);
     return;

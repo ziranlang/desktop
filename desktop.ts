@@ -64,7 +64,7 @@ export type NetworkLocation = {
 export type NetworkRequest =
   | { op: "browseNetwork" | "browseMounted"; uri: string }
   | { op: "copyRemote" | "moveRemote"; uri: string; destination: string }
-  | { op: "deleteRemote"; uri: string }
+  | { op: "deleteRemote" | "openRemote"; uri: string }
   | { op: "download"; uri: string; directory: string }
   | { op: "upload"; uri: string; source: string }
   | { op: "createRemoteFolder" | "renameRemote"; uri: string; name: string }
