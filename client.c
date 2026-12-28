@@ -164,6 +164,15 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("download"))) {
     return DESKTOP_DOWNLOAD;
   }
+  if (zxv_equal(op, zxv_string("upload"))) {
+    return DESKTOP_UPLOAD;
+  }
+  if (zxv_equal(op, zxv_string("createRemoteFolder"))) {
+    return DESKTOP_REMOTE_MKDIR;
+  }
+  if (zxv_equal(op, zxv_string("renameRemote"))) {
+    return DESKTOP_REMOTE_RENAME;
+  }
   if (zxv_equal(op, zxv_string("browseNetwork"))) {
     return DESKTOP_NETWORK_BROWSE;
   }
@@ -265,10 +274,16 @@ zx_value desktop_request(zx_value request) {
     if (!zxv_equal(path, zxv_undefined()) || !text(uri, 8192)) {
       return failure("invalid", "Expected a mounted address");
     }
-    if (op == DESKTOP_DOWNLOAD) {
-      option = zxv_get(request, zxv_string("directory"));
+    if (op == DESKTOP_REMOTE_MKDIR || op == DESKTOP_REMOTE_RENAME) {
+      option = zxv_get(request, zxv_string("name"));
+      if (!text(option, 8192)) {
+        return failure("invalid", "Expected a name");
+      }
+    } else if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD) {
+      option =
+          zxv_get(request, zxv_string(op == DESKTOP_UPLOAD ? "source" : "directory"));
       if (!text(option, 16383) || zxv_char_code(option, 0) != '/') {
-        return failure("invalid", "Expected a local directory");
+        return failure("invalid", "Expected an absolute local path");
       }
     }
   } else if (op >= DESKTOP_INSPECT_LAUNCHER) {

@@ -97,14 +97,17 @@ static gboolean mount_browser(GFile *file, GCancellable *cancel, GError **error)
 
 typedef struct {
   char *uri;
-  int folder;
+  DesktopCommand op;
+  char *name;
+  int fd;
 } NetworkJob;
 
 static void free_network_job(gpointer data) {
   NetworkJob *job = data;
-  if (job->folder >= 0) {
-    close(job->folder);
+  if (job->fd >= 0) {
+    close(job->fd);
   }
+  g_free(job->name);
   free(job->uri);
   g_free(job);
 }
@@ -188,6 +191,72 @@ static void download_file(GFile *file, int folder, GCancellable *cancel,
   }
 }
 
+static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
+                          GCancellable *cancel, GError **error) {
+  if (job->op == DESKTOP_DOWNLOAD) {
+    download_file(file, job->fd, cancel, error);
+    return;
+  }
+  gboolean rename = job->op == DESKTOP_REMOTE_RENAME;
+  g_autoptr(GFile) root = g_mount_get_root(mount);
+  g_autoptr(GFile) directory = rename ? g_file_get_parent(file) : g_object_ref(file);
+  if (!directory ||
+      (!g_file_equal(directory, root) && !g_file_has_prefix(directory, root))) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                        "Select an item inside the mounted folder");
+    return;
+  }
+  g_autoptr(GFile) target = g_file_get_child(directory, job->name);
+  if (job->op == DESKTOP_REMOTE_MKDIR) {
+    g_file_make_directory(target, cancel, error);
+    return;
+  }
+  if (g_file_query_exists(target, cancel)) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                        "Destination already exists");
+    return;
+  }
+  GFileCopyFlags flags =
+      G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS;
+  if (rename) {
+    g_file_move(file, target, flags, cancel, NULL, NULL, error);
+    return;
+  }
+  /* Read the verified descriptor even if the original pathname changes. */
+  g_autofree char *uuid = g_uuid_string_random();
+  g_autofree char *name = g_strconcat(".zx-upload-", uuid, NULL);
+  g_autoptr(GFile) stage = g_file_get_child(directory, name);
+  g_autoptr(GFileOutputStream) out =
+      g_file_create(stage, G_FILE_CREATE_NONE, cancel, error);
+  if (!out) {
+    return;
+  }
+  char buffer[65536];
+  while (!g_cancellable_set_error_if_cancelled(cancel, error)) {
+    ssize_t count = read(job->fd, buffer, sizeof(buffer));
+    if (count == 0) {
+      break;
+    }
+    if (count < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      int issue = errno;
+      g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
+                          g_strerror(issue));
+      break;
+    }
+    if (!g_output_stream_write_all(G_OUTPUT_STREAM(out), buffer, count, NULL, cancel,
+                                   error)) {
+      break;
+    }
+  }
+  g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
+  if (*error || !g_file_move(stage, target, flags, cancel, NULL, NULL, error)) {
+    g_file_delete(stage, NULL, NULL);
+  }
+}
+
 static void browse_worker(GTask *task, gpointer source, gpointer data,
                           GCancellable *cancel) {
   (void)source;
@@ -202,8 +271,8 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
       g_task_return_error(task, error);
       return;
     }
-    if (job->folder >= 0) {
-      download_file(file, job->folder, cancel, &error);
+    if (job->op != DESKTOP_MOUNTED_BROWSE) {
+      change_remote(job, file, mount, cancel, &error);
       if (error) {
         g_task_return_error(task, error);
       } else {
@@ -315,8 +384,7 @@ static void cancel_network(Desktop *desktop) {
 static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue location,
                                ZxValue option) {
   ZxRuntime *r = desktop->runtime;
-  if (op == DESKTOP_NETWORK_BROWSE || op == DESKTOP_MOUNTED_BROWSE ||
-      op == DESKTOP_DOWNLOAD) {
+  if (op == DESKTOP_NETWORK_BROWSE || op >= DESKTOP_MOUNTED_BROWSE) {
     if (desktop->network) {
       return status(r, "limit", "Finish the current network search first");
     }
@@ -328,15 +396,28 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     }
     NetworkJob *job = g_new0(NetworkJob, 1);
     job->uri = uri;
-    job->folder = -1;
-    if (op == DESKTOP_DOWNLOAD) {
+    job->fd = -1;
+    job->op = op;
+    if (op == DESKTOP_REMOTE_MKDIR || op == DESKTOP_REMOTE_RENAME) {
+      job->name = checked_text(r, option, 8192);
+      if (!job->name || !*job->name || strchr(job->name, '/') ||
+          !strcmp(job->name, ".") || !strcmp(job->name, "..")) {
+        free_network_job(job);
+        return status(r, "invalid", "Enter a single file or folder name");
+      }
+    } else if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD) {
       char path[ZX_FS_PATH_CAPACITY];
       int issue = fs_decode(r, option, path);
       if (!issue) {
-        job->folder = fs_open_rooted(desktop->root, path);
+        job->fd = fs_open_rooted(desktop->root, path);
         struct stat st;
-        if (job->folder < 0 || fstat(job->folder, &st)) {
+        if (job->fd < 0 || fstat(job->fd, &st)) {
           issue = errno;
+        } else if (op == DESKTOP_UPLOAD) {
+          job->name = g_path_get_basename(path);
+          if (!S_ISREG(st.st_mode) || !g_utf8_validate(job->name, -1, NULL)) {
+            issue = EINVAL;
+          }
         } else if (!S_ISDIR(st.st_mode)) {
           issue = ENOTDIR;
         }

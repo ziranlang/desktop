@@ -35,6 +35,10 @@ with tempfile.TemporaryDirectory() as work:
         subprocess.run(['dbus-run-session','--','timeout','40',*sys.argv[1:]], check=True)
         assert (root/'Downloads'/'file name.txt').read_text() == 'from WebDAV'
         assert len(list((root/'Downloads').iterdir())) == 1
+        if 'tests/webdav.ts' in sys.argv[-1]:
+            assert (share/'uploaded.txt').read_text() == 'from WebDAV'
+            assert (share/'New folder').is_dir()
+            assert len(list(share.iterdir())) == 3
     finally:
         loop.quit()
         thread.join()

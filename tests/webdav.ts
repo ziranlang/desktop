@@ -41,6 +41,24 @@ if (!copy.ok) throw copy.message;
 if (run({ op: "download", uri: source, directory }).ok) throw "Destination replaced";
 if (run({ op: "download", uri: "file:///etc/hosts", directory }).ok)
   throw "Not a mounted server";
+const root = connected.uri || uri;
+const create = run({ op: "createRemoteFolder", uri: root, name: "New folder" });
+if (!create.ok) throw create.message;
+if (run({ op: "createRemoteFolder", uri: root, name: "../outside" }).ok)
+  throw "Invalid name accepted";
+const local = directory + "/file name.txt";
+const put = run({ op: "upload", uri: root, source: local });
+if (!put.ok) throw put.message;
+if (run({ op: "upload", uri: root, source: local }).ok) throw "Upload replaced file";
+const check = run({ op: "browseMounted", uri: root });
+if (!check.ok || check.locations.length !== 3) throw JSON.stringify(check);
+for (const entry of check.locations) {
+  if (!entry.file) continue;
+  if (run({ op: "renameRemote", uri: entry.uri, name: "Documents" }).ok)
+    throw "Replaced folder";
+  const rename = run({ op: "renameRemote", uri: entry.uri, name: "uploaded.txt" });
+  if (!rename.ok) throw rename.message;
+}
 console.log(
   "WebDAV mount, nested enumeration, download and duplicate protection passed"
 );

@@ -64,6 +64,8 @@ export type NetworkLocation = {
 export type NetworkRequest =
   | { op: "browseNetwork" | "browseMounted"; uri: string }
   | { op: "download"; uri: string; directory: string }
+  | { op: "upload"; uri: string; source: string }
+  | { op: "createRemoteFolder" | "renameRemote"; uri: string; name: string }
   | { op: "pollNetwork" | "cancelNetwork" };
 export type NetworkState = { ok: true; pending: boolean; locations: NetworkLocation[] };
 export type DeviceRequest =
