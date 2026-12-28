@@ -132,3 +132,8 @@ or libraries are bundled. The portable C99 client validates selections,
 results and identifiers. From Projects run `sh ziran/ziran/modules/desktop/tests/extensions.sh`
 with Thunarx, the archive, renamer, custom-action and image plugins, ImageMagick
 and xdotool installed. The test uses an isolated XDG configuration and display.
+
+`recentFiles({op: "recent"})` returns up to 512 non-private local paths from
+GTK desktop history in descending history modification order. `forgetRecent` removes a path
+from history without changing the file. Both require a full Linux namespace
+and a GTK display. Clients must handle paths that have since disappeared.

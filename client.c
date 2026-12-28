@@ -35,6 +35,7 @@ static zx_value capabilities(zx_value flags) {
           zxv_boolean((bits & DESKTOP_NEW_WINDOW) != 0));
   zxv_set(result, zxv_string("activity"), zxv_boolean((bits & DESKTOP_ACTIVITY) != 0));
   zxv_set(result, zxv_string("devices"), zxv_boolean((bits & DESKTOP_DEVICES) != 0));
+  zxv_set(result, zxv_string("recent"), zxv_boolean((bits & DESKTOP_HISTORY) != 0));
   zxv_set(result, zxv_string("actions"), zxv_boolean((bits & DESKTOP_DEVICES) != 0));
   zxv_set(result, zxv_string("extensions"),
           zxv_boolean((bits & DESKTOP_EXTENSIONS) != 0));
@@ -132,6 +133,12 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("dropActions"))) {
     return DESKTOP_DROP_ACTIONS;
   }
+  if (zxv_equal(op, zxv_string("recent"))) {
+    return DESKTOP_RECENT;
+  }
+  if (zxv_equal(op, zxv_string("forgetRecent"))) {
+    return DESKTOP_FORGET_RECENT;
+  }
   return -1;
 }
 
@@ -215,7 +222,13 @@ zx_value desktop_request(zx_value request) {
   zx_value uri = zxv_get(request, zxv_string("uri"));
   zx_value option = zxv_undefined();
   int link = !zxv_equal(uri, zxv_undefined());
-  if (op >= DESKTOP_FILE_ACTIONS) {
+  if (op >= DESKTOP_RECENT) {
+    if (link || (op == DESKTOP_RECENT
+                     ? !zxv_equal(path, zxv_undefined())
+                     : (!text(path, 16383) || zxv_char_code(path, 0) != '/'))) {
+      return failure("invalid", "Invalid recent file request");
+    }
+  } else if (op >= DESKTOP_FILE_ACTIONS) {
     if (op <= DESKTOP_SEND_TO) {
       option = zxv_get(request, zxv_string("paths"));
       if (!zxv_is_array(option) || zxv_length(option) > 512 ||
@@ -330,6 +343,18 @@ zx_value desktop_request(zx_value request) {
         if (!text(zxv_get(names, zxv_number(i)), 16383)) {
           return failure("invalid", "Invalid name returned by extension");
         }
+      }
+    }
+  }
+  if (op == DESKTOP_RECENT) {
+    zx_value paths = zxv_get(reply, zxv_string("paths"));
+    if (!zxv_is_array(paths) || zxv_length(paths) > 512) {
+      return failure("protocol", "Invalid recent files");
+    }
+    for (int i = 0; i < zxv_length(paths); i++) {
+      zx_value item = zxv_get(paths, zxv_number(i));
+      if (!text(item, 16383) || zxv_char_code(item, 0) != '/') {
+        return failure("protocol", "Invalid recent path");
       }
     }
   }

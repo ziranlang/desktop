@@ -35,6 +35,7 @@ export type DesktopCapabilities = {
   devices: boolean;
   actions: boolean;
   extensions: boolean;
+  recent: boolean;
   links: boolean;
   newWindow: boolean;
   activity: boolean;
@@ -67,7 +68,10 @@ export type ExtensionQuery = {
 };
 export type ExtensionItem = { id: number; name: string; enabled: boolean };
 export type ExtensionList = { ok: true; items: ExtensionItem[] };
+export type RecentFiles = { ok: true; paths: string[] };
 export type DesktopRequest =
+  | { op: "recent" }
+  | { op: "forgetRecent"; path: string }
   | ExtensionQuery
   | { op: "activateExtension"; id: number }
   | { op: "dismissExtensions" | "pumpExtensions" }
@@ -100,6 +104,7 @@ export type DesktopActivity = {
 export type DesktopResult =
   | DesktopError
   | DesktopCapabilities
+  | RecentFiles
   | HandlerResult
   | VolumeResult
   | ArtworkResult
@@ -114,6 +119,9 @@ export type DesktopResult =
 export const desktopRequest = desktop_request as (
   request: DesktopRequest
 ) => DesktopResult;
+export const recentFiles = desktop_request as (request: {
+  op: "recent";
+}) => RecentFiles | DesktopError;
 export const desktopCapabilities = desktop_capabilities as () => DesktopCapabilities;
 /** No key, pointer, window or application information is collected. */
 export const desktopActivity = desktop_activity as () => DesktopActivity | DesktopError;

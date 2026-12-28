@@ -529,6 +529,51 @@ static ZxValue volumes(Desktop *desktop, const char *root) {
   return result;
 }
 
+static gint newest_first(gconstpointer left, gconstpointer right) {
+  time_t a = gtk_recent_info_get_modified((GtkRecentInfo *)left);
+  time_t b = gtk_recent_info_get_modified((GtkRecentInfo *)right);
+  return (a < b) - (a > b);
+}
+
+static ZxValue recent_files(ZxRuntime *r, DesktopCommand op, ZxValue location) {
+  if (!toolkit()) {
+    return status(r, "unavailable", "No recent file manager");
+  }
+  GtkRecentManager *manager = gtk_recent_manager_get_default();
+  if (op == DESKTOP_FORGET_RECENT) {
+    char path[ZX_FS_PATH_CAPACITY];
+    int error = fs_decode(r, location, path);
+    if (error) {
+      return io_error(r, error);
+    }
+    char *uri = g_filename_to_uri(path, NULL, NULL);
+    if (!uri) {
+      return status(r, "invalid", "Expected an absolute file path");
+    }
+    GError *issue = NULL;
+    gboolean ok = gtk_recent_manager_remove_item(manager, uri, &issue);
+    g_free(uri);
+    return ok ? status(r, NULL, NULL) : gio_error(r, issue);
+  }
+  ZxValue paths = zx_array(r, NULL, 0);
+  GList *items = g_list_sort(gtk_recent_manager_get_items(manager), newest_first);
+  for (GList *it = items; it && paths.heap->length < 512; it = it->next) {
+    GtkRecentInfo *info = it->data;
+    if (gtk_recent_info_get_private_hint(info) || !gtk_recent_info_is_local(info)) {
+      continue;
+    }
+    char *path = g_filename_from_uri(gtk_recent_info_get_uri(info), NULL, NULL);
+    if (path && strlen(path) < ZX_FS_PATH_CAPACITY) {
+      zx_set(r, paths, zx_number(paths.heap->length), fs_display(r, path));
+    }
+    g_free(path);
+  }
+  g_list_free_full(items, (GDestroyNotify)gtk_recent_info_unref);
+  ZxValue result = status(r, NULL, NULL);
+  put(r, result, "paths", paths);
+  return result;
+}
+
 static ZxValue file_request(Desktop *desktop, int fd, const char *path,
                             DesktopCommand op, ZxValue option) {
   ZxRuntime *r = desktop->runtime;
@@ -819,7 +864,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_PUMP &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_FORGET_RECENT &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -837,6 +882,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     if (desktop->root >= 0) {
       if (desktop->full_root) {
         flags |= DESKTOP_DEVICES;
+        if (flags & DESKTOP_DIALOG) {
+          flags |= DESKTOP_HISTORY;
+        }
         if ((flags & DESKTOP_DIALOG) && extensions_available()) {
           flags |= DESKTOP_EXTENSIONS;
         }
@@ -865,6 +913,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   if (op >= DESKTOP_ACTION && !desktop->full_root) {
     return status(r, "denied",
                   "Desktop actions and device management require the full filesystem");
+  }
+  if (op >= DESKTOP_RECENT) {
+    return recent_files(r, op, location);
   }
   if (op >= DESKTOP_FILE_ACTIONS) {
     return extension_request(desktop, op, option);
