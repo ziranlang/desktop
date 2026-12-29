@@ -61,7 +61,7 @@ for (const handler of [
 }
 const alternate = run({ op: "openRemote", uri: source, handler: "alternate.desktop" });
 if (!alternate.ok) throw alternate.message;
-const copy = run({ op: "download", uri: source, directory });
+const copy = run({ verify: true, op: "download", uri: source, directory });
 if (!copy.ok) throw copy.message;
 if (run({ op: "download", uri: source, directory }).ok) throw "Destination replaced";
 if (run({ op: "download", uri: "file:///etc/hosts", directory }).ok)
@@ -72,7 +72,7 @@ if (!create.ok) throw create.message;
 if (run({ op: "createRemoteFolder", uri: root, name: "../outside" }).ok)
   throw "Invalid name accepted";
 const local = directory + "/file name.txt";
-const put = run({ op: "upload", uri: root, source: local });
+const put = run({ verify: true, op: "upload", uri: root, source: local });
 if (!put.ok) throw put.message;
 if (run({ op: "upload", uri: root, source: local }).ok) throw "Upload replaced file";
 const check = run({ op: "browseMounted", uri: root });
@@ -100,7 +100,12 @@ for (const entry of check.locations) {
 const docs = top.locations[0].uri;
 const destination = check.locations.find((entry) => entry.name === "New folder");
 if (!destination) throw "Missing destination";
-const duplicate = run({ op: "copyRemote", uri: docs, destination: destination.uri });
+const duplicate = run({
+  verify: true,
+  op: "copyRemote",
+  uri: docs,
+  destination: destination.uri
+});
 if (!duplicate.ok) throw duplicate.message;
 if (run({ op: "copyRemote", uri: docs, destination: destination.uri }).ok)
   throw "Replaced copy";

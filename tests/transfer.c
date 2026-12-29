@@ -42,12 +42,20 @@ int main(void) {
       g_file_new_build_filename(g_get_home_dir(), "Downloads", "file name.txt", NULL);
   g_assert_true(
       g_file_set_contents(g_file_peek_path(local), "wrong bytes", -1, &error));
-  finish_move(text, local, 0, cancel, &error);
+  verify_transfer(text, local, FALSE, 0, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+  g_clear_error(&error);
+  verify_transfer(text, local, TRUE, 0, cancel, &error);
   g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
   g_clear_error(&error);
   g_assert_true(g_file_query_exists(text, NULL));
   g_assert_true(
       g_file_set_contents(g_file_peek_path(local), "from WebDAV", -1, &error));
+  verify_transfer(text, local, FALSE, 0, cancel, &error);
+  g_assert_no_error(error);
+  g_assert_true(g_file_query_exists(text, NULL));
+  verify_transfer(copy, docs, FALSE, 0, cancel, &error);
+  g_assert_no_error(error);
   /* WebDAV has no Trash. Exercise the same worker on the fixture's isolated
    * GIO home volume, which does expose access::can-trash. */
   g_autoptr(GFile) home_file = g_file_new_for_path(g_get_home_dir());
@@ -62,7 +70,7 @@ int main(void) {
                                                        "files", "disposable", NULL);
   g_assert_true(g_file_query_exists(trashed, NULL));
   g_cancellable_cancel(cancel);
-  finish_move(text, local, 0, cancel, &error);
+  verify_transfer(text, local, TRUE, 0, cancel, &error);
   g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
   g_clear_error(&error);
   g_assert_true(g_file_query_exists(text, NULL));

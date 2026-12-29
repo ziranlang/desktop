@@ -73,11 +73,16 @@ export type NetworkLocation = {
 export type NetworkRequest =
   | { op: "browseNetwork"; uri: string }
   | { op: "browseMounted"; uri: string; pageSize?: number }
-  | { op: "copyRemote" | "moveRemote"; uri: string; destination: string }
+  | {
+      op: "copyRemote" | "moveRemote";
+      uri: string;
+      destination: string;
+      verify?: boolean;
+    }
   | { op: "deleteRemote" | "trashRemote"; uri: string }
   | { op: "openRemote"; uri: string; handler?: string }
-  | { op: "download" | "moveToLocal"; uri: string; directory: string }
-  | { op: "upload" | "moveToServer"; uri: string; source: string }
+  | { op: "download" | "moveToLocal"; uri: string; directory: string; verify?: boolean }
+  | { op: "upload" | "moveToServer"; uri: string; source: string; verify?: boolean }
   | {
       op: "createRemoteFile" | "createRemoteFolder" | "renameRemote";
       uri: string;

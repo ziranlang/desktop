@@ -12,7 +12,7 @@ static GFileInfo *move_info(GFile *file, GCancellable *cancel, GError **error) {
 static void changed_move(GError **error) {
   if (!*error) {
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
-                        "File changed during move. Source retained");
+                        "Verification failed. Source retained");
   }
 }
 
@@ -67,8 +67,8 @@ static gboolean move_compare(GFile *source, GFile *target, GCancellable *cancel,
          g_input_stream_close(G_INPUT_STREAM(b), cancel, error);
 }
 
-static void finish_move(GFile *source, GFile *target, unsigned depth,
-                        GCancellable *cancel, GError **error) {
+static void verify_transfer(GFile *source, GFile *target, gboolean move, unsigned depth,
+                            GCancellable *cancel, GError **error) {
   if (g_cancellable_set_error_if_cancelled(cancel, error)) {
     return;
   }
@@ -117,12 +117,18 @@ static void finish_move(GFile *source, GFile *target, unsigned depth,
         return;
       }
       g_autoptr(GFile) copy = g_file_get_child(target, name);
-      finish_move(child, copy, depth + 1, cancel, error);
+      verify_transfer(child, copy, move, depth + 1, cancel, error);
       if (*error) {
         return;
       }
     }
     if (!g_file_enumerator_close(children, cancel, error)) {
+      return;
+    }
+    if (!move) {
+      if (move_unchanged(source, a, cancel, error)) {
+        move_unchanged(target, b, cancel, error);
+      }
       return;
     }
     /* Some servers implement recursive DELETE even on nonempty collections. */
@@ -147,7 +153,7 @@ static void finish_move(GFile *source, GFile *target, unsigned depth,
     changed_move(error);
     return;
   }
-  if (!g_cancellable_set_error_if_cancelled(cancel, error)) {
+  if (move && !g_cancellable_set_error_if_cancelled(cancel, error)) {
     g_file_delete(source, cancel, error);
   }
 }

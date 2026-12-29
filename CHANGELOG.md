@@ -11,7 +11,7 @@
 - Return the original pixel dimensions with Linux thumbnails.
 - Stream mounted directories in cancellable pages without a total entry limit.
 - Report available timestamps for files and folders on mounted servers.
-- Move files and folders between local storage and mounted servers with content verification.
+- Verify mounted downloads, uploads and server copies on request, and always verify moves across local and mounted storage.
 - Let standalone Linux applications request that their other windows close or open local paths as tabs.
 - Open mounted server documents with Linux applications that support URIs.
 - Record opened local files in Recent when Linux desktop privacy settings allow it.

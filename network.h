@@ -102,6 +102,7 @@ typedef struct {
   DesktopCommand op;
   char *name;
   char *local;
+  gboolean verify;
   guint page_size;
   GFileEnumerator *cursor;
   int fd;
@@ -442,6 +443,8 @@ static gboolean remote_available(GFile *target, GCancellable *cancel, GError **e
   return FALSE;
 }
 
+#include "move.h"
+
 static void between_servers(NetworkJob *job, GFile *file, GFile *root,
                             GCancellable *cancel, GError **error) {
   g_autoptr(GFile) parent = g_file_get_parent(file);
@@ -496,10 +499,11 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
                 cancel, NULL, NULL, error);
   } else {
     remote_tree(file, target, 0, cancel, error);
+    if (!*error && job->verify) {
+      verify_transfer(file, target, FALSE, 0, cancel, error);
+    }
   }
 }
-
-#include "move.h"
 
 static gboolean same_local_item(NetworkJob *job, GError **error) {
   struct stat original, current;
@@ -555,10 +559,12 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
       }
     }
     download_item(file, job->fd, 0, cancel, error);
-    if (!*error && job->op == DESKTOP_MOVE_TO_LOCAL && same_local_item(job, error)) {
+    if (!*error && (job->verify || job->op == DESKTOP_MOVE_TO_LOCAL) &&
+        same_local_item(job, error)) {
       g_autofree char *name = g_file_get_basename(file);
       g_autoptr(GFile) destination = g_file_new_build_filename(job->local, name, NULL);
-      finish_move(file, destination, 0, cancel, error);
+      verify_transfer(file, destination, job->op == DESKTOP_MOVE_TO_LOCAL, 0, cancel,
+                      error);
     }
     return;
   }
@@ -599,12 +605,13 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     return;
   }
   upload_item(job->fd, directory, target, 0, cancel, error);
-  if (!*error && job->op == DESKTOP_MOVE_TO_SERVER) {
+  if (!*error && (job->verify || job->op == DESKTOP_MOVE_TO_SERVER)) {
     if (!same_local_item(job, error)) {
       return;
     }
     g_autoptr(GFile) source = g_file_new_for_path(job->local);
-    finish_move(source, target, 0, cancel, error);
+    verify_transfer(source, target, job->op == DESKTOP_MOVE_TO_SERVER, 0, cancel,
+                    error);
   }
 }
 
@@ -757,6 +764,13 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     NetworkJob *job = g_new0(NetworkJob, 1);
     job->uri = uri;
     job->fd = -1;
+    if (op == DESKTOP_VERIFY_UPLOAD || op == DESKTOP_VERIFY_DOWNLOAD ||
+        op == DESKTOP_VERIFY_REMOTE_COPY) {
+      job->verify = TRUE;
+      op = op == DESKTOP_VERIFY_UPLOAD     ? DESKTOP_UPLOAD
+           : op == DESKTOP_VERIFY_DOWNLOAD ? DESKTOP_DOWNLOAD
+                                           : DESKTOP_REMOTE_COPY;
+    }
     job->op = op;
     if (op == DESKTOP_MOUNTED_BROWSE && option.type != ZX_VOID) {
       if (option.type != ZX_NUMBER || !(option.number >= 1 && option.number <= 16384 &&
@@ -791,7 +805,8 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       char path[ZX_FS_PATH_CAPACITY];
       int issue = fs_decode(r, option, path);
       if (!issue) {
-        if (op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER) {
+        if (job->verify || op == DESKTOP_MOVE_TO_LOCAL ||
+            op == DESKTOP_MOVE_TO_SERVER) {
           job->local = g_strdup(path);
         }
         job->fd = fs_open_rooted(desktop->root, path);

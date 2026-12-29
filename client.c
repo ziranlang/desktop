@@ -485,6 +485,17 @@ zx_value desktop_request(zx_value request) {
       }
     }
   }
+  if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD || op == DESKTOP_REMOTE_COPY) {
+    zx_value verify = zxv_get(request, zxv_string("verify"));
+    if (!zxv_equal(verify, zxv_undefined()) && !is_boolean(verify)) {
+      return failure("invalid", "Expected a verification flag");
+    }
+    if (zxv_equal(verify, zxv_boolean(1))) {
+      op = op == DESKTOP_DOWNLOAD ? DESKTOP_VERIFY_DOWNLOAD
+           : op == DESKTOP_UPLOAD ? DESKTOP_VERIFY_UPLOAD
+                                  : DESKTOP_VERIFY_REMOTE_COPY;
+    }
+  }
   zx_value message = zxv_array();
   zxv_set(message, zxv_number(0), zxv_number(DESKTOP_VERSION));
   zxv_set(message, zxv_number(1), zxv_number(op));

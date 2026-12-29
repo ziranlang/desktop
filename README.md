@@ -186,6 +186,8 @@ existing entry. Use `upload` with a destination folder `uri` and absolute local 
 Run `tests/webdav.py` with system Python, libphodav 3, PyGObject and GVfs,
 passing the Ziran runner, `run` and `tests/webdav.ts` from the Projects root.
 
+Set `verify: true` on `download`, `upload` or `copyRemote` to compare the published files byte for byte with their sources. A failed check leaves both copies for inspection.
+
 `moveToLocal` and `moveToServer` accept the same arguments as `download` and `upload`. They compare each published file byte for byte and recheck its metadata before removing the source. A cancelled folder move can leave items split between both locations.
 
 Folder transfers include hidden files and empty directories. They never merge into existing folders and stop at links, special files or 128 levels of directories. Each completed file remains available on error or cancellation. Run `sh tests/transfer.sh` for a round trip through a temporary WebDAV share, duplicate checks, link rejection and cancellation.
