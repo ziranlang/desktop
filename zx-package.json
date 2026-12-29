@@ -5,7 +5,7 @@
   "license": "BSD-3-Clause",
   "description": "Inspect desktop files, applications, artwork, volumes and session activity.",
   "entries": {"desktop": {"source": "desktop.ts", "kind": "library"}},
-  "dependencies": {"ziran/namespace": "8d751dd7d53d7ecb79b97a1d079c5107e974aa9c"},
+  "dependencies": {"ziran/namespace": "1ed18393767033b1cd63acb3c643d8514fa30bb3"},
   "hosts": {"service": "service.json", "link_service": true, "include": ["commands.h", "extensions.h", "network.h", "move.h", "window-group.h", "file-manager.h", "launcher.h"]},
   "assets": ["LICENSE"]
 }
