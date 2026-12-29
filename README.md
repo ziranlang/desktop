@@ -88,6 +88,8 @@ if (desktopCapabilities().devices) {
 }
 ```
 
+`shouldAutomount` reports GIO’s recommendation for an unmounted, mountable volume on a removable drive or removable medium. Listing devices never mounts them. The optional `volumeId` identifies the underlying live volume across mount and unmount changes.
+
 When GIO supplies a volume UUID, the device carries that `uuid` both before and after mounting. Use it to remember display preferences across sessions. Only `id` identifies a live target for a device action.
 
 Call `desktopDevice` with `mount`, `unmount` or `eject` and a current device ID.

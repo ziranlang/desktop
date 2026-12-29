@@ -290,12 +290,15 @@ static int valid_devices(zx_value items) {
       return 0;
     }
     zx_value uuid = zxv_get(device, zxv_string("uuid"));
+    zx_value volume = zxv_get(device, zxv_string("volumeId"));
     if ((!zxv_equal(uuid, zxv_undefined()) && !text(uuid, 256)) ||
+        (!zxv_equal(volume, zxv_undefined()) && !valid_id(volume)) ||
         !valid_id(zxv_get(device, zxv_string("id"))) ||
         !text(zxv_get(device, zxv_string("name")), 8192) || !optional_uri(device) ||
         !device_path(zxv_get(device, zxv_string("path"))) ||
         !is_boolean(zxv_get(device, zxv_string("mounted"))) ||
         !is_boolean(zxv_get(device, zxv_string("canMount"))) ||
+        !is_boolean(zxv_get(device, zxv_string("shouldAutomount"))) ||
         !is_boolean(zxv_get(device, zxv_string("canUnmount"))) ||
         !is_boolean(zxv_get(device, zxv_string("canEject")))) {
       return 0;

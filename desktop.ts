@@ -48,11 +48,13 @@ export type DesktopCapabilities = {
 export type DesktopDevice = {
   id: number;
   uuid?: string;
+  volumeId?: number;
   name: string;
   path: string;
   uri?: string;
   mounted: boolean;
   canMount: boolean;
+  shouldAutomount: boolean;
   canUnmount: boolean;
   canEject: boolean;
 };

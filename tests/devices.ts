@@ -23,6 +23,11 @@ if (env("ZX_NAMESPACE_ROOT") === "/") {
     throw "Missing desktop services";
   }
   for (const item of list.devices) {
+    if (
+      typeof item.shouldAutomount !== "boolean" ||
+      (item.shouldAutomount && (!item.volumeId || !item.canMount || item.mounted))
+    )
+      throw "Invalid automatic mount advice";
     if (item.uuid !== undefined && (!item.uuid || item.uuid.length > 256))
       throw "Invalid volume UUID";
   }

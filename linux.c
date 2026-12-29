@@ -839,6 +839,9 @@ static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
         ZxValue item = zx_object(r, NULL, NULL, 0);
         g_autoptr(GVolume) mounted_volume = mount ? g_mount_get_volume(mount) : NULL;
         GVolume *source = volume ? volume : mounted_volume;
+        if (source) {
+          put(r, item, "volumeId", zx_number(device_id(G_OBJECT(source))));
+        }
         g_autofree char *uuid = source ? g_volume_get_uuid(source) : NULL;
         if (uuid && *uuid && strlen(uuid) <= 256 && g_utf8_validate(uuid, -1, NULL)) {
           put(r, item, "uuid", zx_utf8(r, uuid));
@@ -855,6 +858,12 @@ static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
         }
         put(r, item, "mounted", zx_boolean(mount != NULL));
         put(r, item, "canMount", zx_boolean(can_mount));
+        g_autoptr(GDrive) drive = source ? g_volume_get_drive(source) : NULL;
+        gboolean automatic =
+            can_mount && drive &&
+            (g_drive_is_removable(drive) || g_drive_is_media_removable(drive)) &&
+            g_volume_should_automount(volume);
+        put(r, item, "shouldAutomount", zx_boolean(automatic));
         put(r, item, "canUnmount", zx_boolean(can_unmount));
         put(r, item, "canEject", zx_boolean(can_eject));
         zx_set(r, list, zx_number(list.heap->length), item);
