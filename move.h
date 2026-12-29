@@ -69,13 +69,56 @@ static gboolean move_compare(GFile *source, GFile *target, GCancellable *cancel,
          g_input_stream_close(G_INPUT_STREAM(b), cancel, error);
 }
 
+/* Keep local name changes relative to a directory opened without following
+ * any parent link. Remote entries stay with their mounted GIO backend. */
+static int move_local_parent(GFile *file) {
+  g_autoptr(GFile) parent = g_file_get_parent(file);
+  g_autofree char *path = parent ? g_file_get_path(parent) : NULL;
+  int root = open("/", O_DIRECTORY | O_CLOEXEC | O_RDONLY);
+  if (root < 0) {
+    return -1;
+  }
+  int fd = fs_open_rooted(root, path);
+  int issue = errno;
+  close(root);
+  errno = issue;
+  return fd;
+}
+
+static gboolean move_remove(GFile *file, gboolean directory, GCancellable *cancel,
+                            GError **error) {
+  if (!g_file_is_native(file)) {
+    return g_file_delete(file, cancel, error);
+  }
+  g_autofree char *name = g_file_get_basename(file);
+  int folder = move_local_parent(file);
+  int issue = folder < 0 ? errno : 0;
+  if (folder >= 0) {
+    if (g_cancellable_is_cancelled(cancel)) {
+      issue = ECANCELED;
+    } else if (unlinkat(folder, name, directory ? AT_REMOVEDIR : 0)) {
+      issue = errno;
+    }
+    close(folder);
+  }
+  if (issue) {
+    g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
+                        g_strerror(issue));
+  }
+  return !issue;
+}
+
 static void verify_transfer(NetworkJob *job, GFile *source, GFile *target,
                             gboolean move, unsigned depth, GCancellable *cancel,
                             GError **error) {
   if (g_cancellable_set_error_if_cancelled(cancel, error)) {
     return;
   }
-  g_autoptr(GFileInfo) a = move_info(source, cancel, error);
+  g_autoptr(GFileInfo) a =
+      job->journal
+          ? g_file_query_info(source, MOVE_INFO ",unix::mode",
+                              G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error)
+          : move_info(source, cancel, error);
   if (!a) {
     return;
   }
@@ -84,13 +127,20 @@ static void verify_transfer(NetworkJob *job, GFile *source, GFile *target,
     return;
   }
   GFileType type = g_file_info_get_file_type(a);
+  if (move && job->journal &&
+      !move_written_pair(job, source, target, type, cancel, error)) {
+    changed_move(error);
+    return;
+  }
   if (type == G_FILE_TYPE_SYMBOLIC_LINK && type == g_file_info_get_file_type(b) &&
       !g_file_equal(source, target) && g_file_info_get_symlink_target(a) &&
       !g_strcmp0(g_file_info_get_symlink_target(a),
                  g_file_info_get_symlink_target(b))) {
     if (move && move_unchanged(target, b, cancel, error) &&
         move_unchanged(source, a, cancel, error)) {
-      g_file_delete(source, cancel, error);
+      if (move_remove(source, type == G_FILE_TYPE_DIRECTORY, cancel, error)) {
+        move_source_removed(job, source, target, a);
+      }
     }
     return;
   }
@@ -185,6 +235,8 @@ static void verify_transfer(NetworkJob *job, GFile *source, GFile *target,
     return;
   }
   if (move && !g_cancellable_set_error_if_cancelled(cancel, error)) {
-    g_file_delete(source, cancel, error);
+    if (move_remove(source, type == G_FILE_TYPE_DIRECTORY, cancel, error)) {
+      move_source_removed(job, source, target, a);
+    }
   }
 }

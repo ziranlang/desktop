@@ -31,6 +31,7 @@ typedef struct {
   GTask *network;
   GQueue versions;
   gsize version_bytes;
+  guint move_steps;
   struct FileManager *manager;
   WindowGroup *windows;
   gboolean full_root;
@@ -957,7 +958,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_RESTORE_REPLACEMENT &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_RESTORE_MOVE &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();

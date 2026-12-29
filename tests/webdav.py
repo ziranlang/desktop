@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory() as work, supervise_workers():
     (share / 'Documents').mkdir(parents=True)
     (share / 'Documents' / 'file name.txt').write_text('from WebDAV')
     (root / 'Downloads').mkdir()
+    (root / 'replacement-content').write_bytes(b'new data')
     applications = root / 'data' / 'applications'
     applications.mkdir(parents=True)
     (root / 'config').mkdir()

@@ -41,6 +41,10 @@ static void remember_version(NetworkJob *job, SavedVersion *v, const char *uri,
   v->cost = MAX(g_bytes_get_size(v->bytes), (gsize)size);
   job->saved_bytes += v->cost;
   job->saved_count++;
+  if (job->journal) {
+    job->displaced = g_atomic_rc_box_acquire(v);
+    return;
+  }
   NetworkChange *change = g_new0(NetworkChange, 1);
   change->uri = g_strdup(uri);
   change->local = g_strdup(local);

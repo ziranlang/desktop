@@ -108,23 +108,43 @@ static void server_addition(NetworkJob *job, GFile *target, GFile *source,
 enum {
   VERSION_LIMIT = 32 * 1024 * 1024,
   VERSION_BUDGET = 2 * VERSION_LIMIT,
-  VERSION_COUNT = 128
+  VERSION_COUNT = 128,
+  MOVE_STEP_LIMIT = 32768
 };
 
 static void forget_version(Desktop *desktop, SavedVersion *version) {
   if (g_queue_remove(&desktop->versions, version)) {
     desktop->version_bytes -= version->cost;
+    if (version->steps) {
+      desktop->move_steps -= version->steps->len;
+    }
     release_version(version);
   }
 }
 
 static void publish_changes(Desktop *desktop, ZxValue reply, NetworkJob *job) {
   ZxRuntime *r = desktop->runtime;
+  if (job->history_incomplete) {
+    put(r, reply, "historyIncomplete", zx_boolean(TRUE));
+  }
+  if (job->restore && job->restore->steps && job->applied) {
+    /* A retry sees only the unexecuted prefix, even when there was no safe
+     * inverse for a completed step. Never reapply a successful mutation. */
+    if (job->applied == job->restore->steps->len) {
+      forget_version(desktop, job->restore);
+    } else {
+      g_ptr_array_set_size(job->restore->steps,
+                           job->restore->steps->len - job->applied);
+      desktop->move_steps -= job->applied;
+      gsize released = MIN(job->saved_bytes, job->restore->cost);
+      job->restore->cost -= released;
+      desktop->version_bytes -= released;
+    }
+  } else if (job->restore && job->changes) {
+    forget_version(desktop, job->restore);
+  }
   if (!job->changes) {
     return;
-  }
-  if (job->restore) {
-    forget_version(desktop, job->restore);
   }
   ZxValue changes = zx_array(r, NULL, 0);
   for (guint i = 0; i < job->changes->len; i++) {
@@ -134,12 +154,15 @@ static void publish_changes(Desktop *desktop, ZxValue reply, NetworkJob *job) {
     put(r, item, "revision", zx_utf8(r, change->revision));
     if (change->version) {
       SavedVersion *v = change->version;
-      while (desktop->version_bytes + v->cost > VERSION_BUDGET ||
+      guint steps = v->steps ? v->steps->len : 0;
+      while (desktop->move_steps + steps > MOVE_STEP_LIMIT ||
+             desktop->version_bytes + v->cost > VERSION_BUDGET ||
              desktop->versions.length >= VERSION_COUNT) {
         forget_version(desktop, g_queue_peek_head(&desktop->versions));
       }
       g_queue_push_tail(&desktop->versions, g_atomic_rc_box_acquire(v));
       desktop->version_bytes += v->cost;
+      desktop->move_steps += steps;
       put(r, item, "token", zx_utf8(r, v->token));
     }
     if (change->local) {

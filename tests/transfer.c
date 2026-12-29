@@ -95,7 +95,44 @@ static void test_replaced_download(int folder, GFile *source, GCancellable *canc
   g_print("Binary contents, mode, timestamp and replaced symlink guard passed\n");
 }
 
+/* A later arrival must not be removed just because an unrelated file at
+ * the destination happens to have identical bytes. */
+static void test_move_arrivals(void) {
+  g_autoptr(GError) error = NULL;
+  g_autoptr(GCancellable) cancel = g_cancellable_new();
+  g_autoptr(GFile) home = g_file_new_for_path(g_get_home_dir());
+  g_autoptr(GFile) source = g_file_get_child(home, "source");
+  g_autoptr(GFile) target = g_file_get_child(home, "target");
+  g_assert_true(g_file_make_directory(source, cancel, &error));
+  g_assert_true(g_file_make_directory(target, cancel, &error));
+  g_autoptr(GFile) a = g_file_get_child(source, "later");
+  g_autoptr(GFile) b = g_file_get_child(target, "later");
+  NetworkJob *job = g_new0(NetworkJob, 1);
+  job->fd = job->history_parent = -1;
+  start_move_history(job);
+  remember_move_folder(job, source, target);
+  move_destination(job, target, NULL, NULL, NULL, FALSE);
+  g_assert_true(g_file_replace_contents(a, "text", 4, NULL, FALSE, G_FILE_CREATE_NONE,
+                                        NULL, cancel, &error));
+  g_assert_true(g_file_copy(a, b, G_FILE_COPY_NONE, cancel, NULL, NULL, &error));
+  verify_transfer(job, source, target, TRUE, 0, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+  g_clear_error(&error);
+  g_assert_false(preflight_move(job->journal, cancel, &error));
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+  g_clear_error(&error);
+  g_assert_true(g_file_query_exists(a, cancel));
+  g_assert_true(g_file_query_exists(b, cancel));
+  /* A partial journal with an unrecorded replacement must not be published. */
+  move_destination(job, b, a, "text", NULL, TRUE);
+  finish_move_history(job);
+  g_assert_true(job->history_incomplete);
+  g_assert_null(job->changes);
+  free_network_job(job);
+}
+
 int main(void) {
+  test_move_arrivals();
   test_pause(FALSE);
   test_pause(TRUE);
   g_autoptr(GCancellable) cancel = g_cancellable_new();

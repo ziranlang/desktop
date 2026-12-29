@@ -102,6 +102,7 @@ static gboolean mount_browser(GFile *file, GCancellable *cancel, GError **error)
 typedef struct {
   char *token, *uri, *local, *revision, *digest;
   GBytes *bytes;
+  GPtrArray *steps;
   gsize cost;
   int mode;
   struct timespec modified;
@@ -114,7 +115,8 @@ static void clear_version(gpointer data) {
   g_free(v->local);
   g_free(v->revision);
   g_free(v->digest);
-  g_bytes_unref(v->bytes);
+  g_clear_pointer(&v->bytes, g_bytes_unref);
+  g_clear_pointer(&v->steps, g_ptr_array_unref);
 }
 
 static void release_version(gpointer data) {
@@ -125,7 +127,11 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(SavedVersion, release_version)
 typedef struct {
   char *uri;
   DesktopCommand op;
-  SavedVersion *restore;
+  SavedVersion *restore, *displaced;
+  GPtrArray *journal;
+  GHashTable *written, *move_folders;
+  guint applied;
+  gboolean history_incomplete;
   gsize saved_bytes;
   guint saved_count;
   char *name;
@@ -207,6 +213,10 @@ static void free_network_job(gpointer data) {
   }
   g_clear_object(&job->output);
   g_clear_pointer(&job->restore, release_version);
+  g_clear_pointer(&job->displaced, release_version);
+  g_clear_pointer(&job->written, g_hash_table_unref);
+  g_clear_pointer(&job->move_folders, g_hash_table_unref);
+  g_clear_pointer(&job->journal, g_ptr_array_unref);
   g_clear_pointer(&job->changes, g_ptr_array_unref);
   g_clear_pointer(&job->manifest, g_ptr_array_unref);
   g_free(job->digest);
@@ -224,6 +234,10 @@ static void free_network_job(gpointer data) {
   g_free(job);
 }
 
+static void move_source_removed(NetworkJob *job, GFile *source, GFile *target,
+                                GFileInfo *info);
+static gboolean move_written_pair(NetworkJob *job, GFile *source, GFile *target,
+                                  GFileType type, GCancellable *cancel, GError **error);
 #include "move.h"
 
 #define REVISION_INFO MOVE_INFO ",unix::mode,unix::uid,unix::gid"
@@ -359,6 +373,7 @@ static gboolean supports_permissions(GFile *file, GCancellable *cancel);
 #include "network-history.h"
 #include "download-history.h"
 #include "replacement-history.h"
+#include "move-history.h"
 
 static void download_item(NetworkJob *job, GFile *file, int folder, unsigned depth,
                           const char *target_name, GCancellable *cancel,
@@ -449,6 +464,13 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
                           g_strerror(issue));
       return;
     }
+    if (job->journal) {
+      g_autoptr(GFile) folder_file = g_file_new_build_filename(job->local, name, NULL);
+      remember_move_folder(job, file, folder_file);
+      if (created) {
+        move_destination(job, folder_file, NULL, NULL, NULL, FALSE);
+      }
+    }
     gboolean addition = created && start_addition(job);
     int target = openat(folder, name, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (target < 0) {
@@ -469,8 +491,9 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
         break;
       }
       char *parent_path = job->local;
-      g_autofree char *child_path =
-          job->merge && parent_path ? g_build_filename(parent_path, name, NULL) : NULL;
+      g_autofree char *child_path = (job->merge || job->journal) && parent_path
+                                        ? g_build_filename(parent_path, name, NULL)
+                                        : NULL;
       if (child_path) {
         job->local = child_path;
       }
@@ -506,9 +529,10 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
   }
   int issue = 0;
   gboolean addition = !overwrite && start_addition(job);
-  g_autoptr(GChecksum) sum = job->manifest || (overwrite && job->op == DESKTOP_DOWNLOAD)
-                                 ? g_checksum_new(G_CHECKSUM_SHA256)
-                                 : NULL;
+  g_autoptr(GChecksum) sum =
+      job->manifest || job->journal || (overwrite && job->op == DESKTOP_DOWNLOAD)
+          ? g_checksum_new(G_CHECKSUM_SHA256)
+          : NULL;
   g_autofree char *buffer = g_malloc(65536);
   while (!issue && transfer_ready_for_io(job, cancel, error)) {
     gssize count =
@@ -545,7 +569,8 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
   if (!issue && !*error && !g_cancellable_set_error_if_cancelled(cancel, error) &&
       overwrite) {
     g_autoptr(SavedVersion) old =
-        job->op == DESKTOP_DOWNLOAD && job->local && version_fits(job, opened.st_size)
+        (job->op == DESKTOP_DOWNLOAD || job->journal) && job->local &&
+                version_fits(job, opened.st_size)
             ? local_version(job, folder, name, &previous, cancel)
             : NULL;
     issue = replace_local(job, folder, name, stage, &previous, &opened, old,
@@ -562,6 +587,10 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
     unlinkat(folder, stage, 0);
   }
   if (!issue && !*error && sum) {
+    if (job->journal) {
+      g_autoptr(GFile) output = g_file_new_build_filename(job->local, name, NULL);
+      move_destination(job, output, file, g_checksum_get_string(sum), NULL, overwrite);
+    }
     record_download(job, folder, name, &opened, g_checksum_get_string(sum));
     if (addition) {
       download_receipt(job, name, file, info);
@@ -693,7 +722,7 @@ static void finish_output(NetworkJob *job, GFileOutputStream *out, GFile *stage,
   if (stage != target) {
     g_autoptr(SavedVersion) old = NULL;
     if (!*error && replacement &&
-        (job->op == DESKTOP_UPLOAD || job->op == DESKTOP_REMOTE_COPY)) {
+        (job->op == DESKTOP_UPLOAD || job->op == DESKTOP_REMOTE_COPY || job->journal)) {
       old = server_version(job, target, replacement, cancel);
     }
     if (*error ||
@@ -730,6 +759,7 @@ static gboolean prepare_folder(NetworkJob *job, GFile *target, GCancellable *can
     return FALSE;
   }
   start_addition(job);
+  move_destination(job, target, NULL, NULL, NULL, FALSE);
   record_output(job, target, "folder", "");
   return TRUE;
 }
@@ -785,6 +815,10 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
       closedir(children);
       return;
     }
+    if (job->journal) {
+      g_autoptr(GFile) source = g_file_new_for_path(job->local);
+      remember_move_folder(job, source, target);
+    }
     gboolean addition = !enclosing && job->manifest;
     while (!*error && !g_cancellable_set_error_if_cancelled(cancel, error)) {
       errno = 0;
@@ -816,8 +850,9 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
       }
       g_autoptr(GFile) destination = g_file_get_child(target, name);
       char *parent_path = job->local;
-      g_autofree char *child_path =
-          job->merge && parent_path ? g_build_filename(parent_path, name, NULL) : NULL;
+      g_autofree char *child_path = (job->merge || job->journal) && parent_path
+                                        ? g_build_filename(parent_path, name, NULL)
+                                        : NULL;
       if (child_path) {
         job->local = child_path;
       }
@@ -847,8 +882,9 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
   if (!out) {
     return;
   }
-  g_autoptr(GChecksum) sum =
-      job->manifest || replacement ? g_checksum_new(G_CHECKSUM_SHA256) : NULL;
+  g_autoptr(GChecksum) sum = job->manifest || job->journal || replacement
+                                 ? g_checksum_new(G_CHECKSUM_SHA256)
+                                 : NULL;
   g_autofree char *buffer = g_malloc(65536);
   while (transfer_ready_for_io(job, cancel, error)) {
     ssize_t count = read(fd, buffer, 65536);
@@ -875,6 +911,11 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
   }
   finish_output(job, out, stage, target, depth, replacement, sum, cancel, error);
   if (!*error && sum) {
+    if (job->journal) {
+      g_autoptr(GFile) source = g_file_new_for_path(job->local);
+      move_destination(job, target, source, g_checksum_get_string(sum), NULL,
+                       replacement != NULL);
+    }
     record_output(job, target, "file", g_checksum_get_string(sum));
     if (addition) {
       server_addition(job, target, NULL, NULL, cancel);
@@ -915,6 +956,7 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
       }
       if (g_file_make_symbolic_link(target, text, cancel, error)) {
         gboolean addition = start_addition(job);
+        move_destination(job, target, source, NULL, text, FALSE);
         record_output(job, target, "link", text);
         if (addition) {
           server_addition(job, target, source, info, cancel);
@@ -960,6 +1002,9 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
     if (!children || (target && !prepare_folder(job, target, cancel, error))) {
       return;
     }
+    if (job->journal) {
+      remember_move_folder(job, source, target);
+    }
     gboolean addition = !enclosing && job->manifest;
     while (!*error && !g_cancellable_set_error_if_cancelled(cancel, error)) {
       GFile *child = NULL;
@@ -1001,8 +1046,9 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
     if (!out) {
       return;
     }
-    g_autoptr(GChecksum) sum =
-        job->manifest || replacement ? g_checksum_new(G_CHECKSUM_SHA256) : NULL;
+    g_autoptr(GChecksum) sum = job->manifest || job->journal || replacement
+                                   ? g_checksum_new(G_CHECKSUM_SHA256)
+                                   : NULL;
     g_autofree char *buffer = g_malloc(65536);
     while (transfer_ready_for_io(job, cancel, error)) {
       gssize count =
@@ -1019,6 +1065,8 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
     g_input_stream_close(G_INPUT_STREAM(input), cancel, *error ? NULL : error);
     finish_output(job, out, stage, target, depth, replacement, sum, cancel, error);
     if (!*error && sum) {
+      move_destination(job, target, source, g_checksum_get_string(sum), NULL,
+                       replacement != NULL);
       record_output(job, target, "file", g_checksum_get_string(sum));
       if (addition) {
         server_addition(job, target, source, info, cancel);
@@ -1273,8 +1321,29 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
   }
   const gboolean moving = job->op == DESKTOP_REMOTE_MOVE;
   if (moving && !(job->merge && job->mergeable)) {
-    if (recheck_source(job, file, cancel, error)) {
-      publish_file(job, file, target, 0, NULL, cancel, error);
+    if (job->journal && job->replaceable) {
+      g_autoptr(GFileInfo) before = move_metadata(target, cancel, error);
+      if (!before) {
+        return;
+      }
+      g_autoptr(SavedVersion) old = server_version(job, target, before, cancel);
+      g_autoptr(GFileInfo) original = move_metadata(file, cancel, error);
+      if (!original || !selected_revision(job, original, error)) {
+        return;
+      }
+      g_autofree char *digest = move_file_digest(file, cancel, error);
+      if (digest && same_server_entry(file, original, cancel, error) &&
+          publish_file(job, file, target, 0, before, cancel, error)) {
+        if (old) {
+          remember_server_version(job, target, old, digest, NULL);
+        }
+        move_destination(job, target, file, digest, NULL, TRUE);
+        move_source_removed(job, file, target, original);
+      }
+    } else if (recheck_source(job, file, cancel, error)) {
+      if (publish_file(job, file, target, 0, NULL, cancel, error) && job->journal) {
+        job->output = g_object_ref(target);
+      }
     }
   } else {
     remote_tree(job, file, target, 0, cancel, error);
@@ -1555,6 +1624,8 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
   if (job->op == DESKTOP_REMOVE_DOWNLOAD || job->restore) {
     if (!job->restore) {
       check_download(job, cancel, &error);
+    } else if (job->restore->steps) {
+      replay_move(job, cancel, &error);
     } else if (job->restore->local) {
       restore_local_version(job, cancel, &error);
     } else {
@@ -1595,7 +1666,11 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
            job->op == DESKTOP_REMOTE_UNCREATE)) {
         job->manifest = g_ptr_array_new_with_free_func(g_free);
       }
+      if (tracks_move(job)) {
+        start_move_history(job);
+      }
       change_remote(job, file, mount, cancel, &error);
+      finish_move_history(job);
       // A successful mutation remains successful if the server cannot supply a
       // receipt. Without one, the client must not offer an inverse.
       if (!error && job->output) {
@@ -1771,11 +1846,12 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
                                            : DESKTOP_REMOTE_COPY;
     }
     job->op = op;
-    if (op == DESKTOP_RESTORE_REPLACEMENT) {
+    if (op == DESKTOP_RESTORE_REPLACEMENT || op == DESKTOP_RESTORE_MOVE) {
       g_autofree char *token = checked_text(r, option, 36);
       for (GList *it = desktop->versions.head; it; it = it->next) {
         SavedVersion *v = it->data;
-        if (!g_strcmp0(token, v->token) && !strcmp(uri, v->uri)) {
+        if (!!v->steps == (op == DESKTOP_RESTORE_MOVE) && !g_strcmp0(token, v->token) &&
+            !strcmp(uri, v->uri)) {
           job->restore = g_atomic_rc_box_acquire(v);
           break;
         }
@@ -1958,13 +2034,22 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     }
     g_autoptr(GCancellable) cancel = g_cancellable_new();
     desktop->network = g_task_new(NULL, cancel, NULL, NULL);
+    if (tracks_move(job)) {
+      /* Preserve a completed mutation even when cancellation races its reply. */
+      g_task_set_check_cancellable(desktop->network, FALSE);
+    }
     g_task_set_task_data(desktop->network, job, free_network_job);
     g_task_run_in_thread(desktop->network, browse_worker);
   } else if (!desktop->network) {
     return status(r, "missing", "No active network search");
   } else if (op == DESKTOP_NETWORK_CANCEL) {
-    cancel_network(desktop);
-    return status(r, "cancelled", "Network search cancelled");
+    NetworkJob *job = g_task_get_task_data(desktop->network);
+    if (!tracks_move(job)) {
+      cancel_network(desktop);
+      return status(r, "cancelled", "Network search cancelled");
+    }
+    g_cancellable_cancel(g_task_get_cancellable(desktop->network));
+    pause_transfer(job, FALSE);
   } else {
     if (option.type == ZX_ARRAY && option.heap->length == 2 &&
         option.heap->items[0].type == ZX_NUMBER) {
@@ -2007,7 +2092,7 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     put(r, reply, "transferred", zx_number((double)bytes));
   }
   NetworkJob *active = g_task_get_task_data(desktop->network);
-  if (!done) {
+  if (!done && !g_cancellable_is_cancelled(g_task_get_cancellable(desktop->network))) {
     g_mutex_lock(&network_progress);
     g_autofree char *uri =
         active->collision && !active->answer ? g_strdup(active->collision) : NULL;
@@ -2046,7 +2131,8 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       put(r, reply, "pending", zx_boolean(TRUE));
     }
     if (!items) {
-      if (finished->conflict && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_EXISTS)) {
+      if (!finished->changes && finished->conflict &&
+          g_error_matches(error, G_IO_ERROR, G_IO_ERROR_EXISTS)) {
         g_clear_error(&error);
         ZxValue conflict = status(r, "exists", "Destination already exists");
         if (finished->mergeable) {

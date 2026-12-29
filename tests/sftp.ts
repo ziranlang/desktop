@@ -236,3 +236,71 @@ if (entries().some((item) => item.name === "Undo tree") || run(uncreate).ok) {
   throw "Reused undo";
 }
 console.log("SFTP recursive modes, inverse modes and guarded undo passed");
+
+// Deny the swap only after the original was moved. Undo can copy the new
+// contents home, but cannot stage the displaced version in the locked folder.
+success({ op: "createRemoteFolder", uri: folder, name: "Target" });
+const moveFolder = requireEntry("Target");
+success({ op: "copyRemote", uri: doc.uri, destination: folder, name: "Previous" });
+success({ op: "createRemoteFile", uri: moveFolder.uri, name: "occupied" });
+
+function moveToken(state: ReturnType<typeof run>): NetworkRequest {
+  const change = state.changes?.[0];
+  if (!change?.token || state.historyIncomplete) {
+    throw JSON.stringify(state);
+  }
+  return { op: "restoreMove", uri: change.uri, token: change.token };
+}
+
+function targetMode(mode: number) {
+  success({
+    op: "chmodRemote",
+    uri: moveFolder.uri,
+    expected: requireEntry("Target").revision,
+    mode
+  });
+}
+
+function targetSize() {
+  const files = success({ op: "browseMounted", uri: moveFolder.uri }).locations;
+  if (files.length !== 1 || files[0].name !== "occupied") {
+    throw JSON.stringify(files);
+  }
+  return files[0].size;
+}
+
+const originalMove = success({
+  op: "moveRemote",
+  uri: requireEntry("Previous").uri,
+  destination: moveFolder.uri,
+  name: "occupied",
+  replace: true
+});
+const reverseMove = moveToken(originalMove);
+targetMode(0o500);
+const partial = run(reverseMove);
+if (
+  partial.ok ||
+  requireEntry("Previous").size !== doc.size ||
+  targetSize() !== doc.size
+) {
+  throw JSON.stringify(partial);
+}
+const undoPartial = moveToken(partial);
+targetMode(0o700);
+const returnedSource = requireEntry("Previous");
+success({ op: "renameRemote", uri: returnedSource.uri, name: "Set aside" });
+if (run(reverseMove).ok || targetSize() !== doc.size) {
+  throw "Swap lost the remaining copy";
+}
+success({ op: "renameRemote", uri: requireEntry("Set aside").uri, name: "Previous" });
+const retry = success(reverseMove);
+if (targetSize() !== 0 || run(reverseMove).ok) {
+  throw "Retry missed the swap or reused a token";
+}
+success(moveToken(retry));
+success(undoPartial);
+if (targetSize() !== doc.size || entries().some((item) => item.name === "Previous")) {
+  throw "Redo did not finish the move";
+}
+console.log("SFTP move replacement, partial undo, retry and split redo passed");

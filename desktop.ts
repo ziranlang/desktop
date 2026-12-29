@@ -13,6 +13,7 @@ export type NetworkChange = {
 };
 export type DesktopError = {
   changes?: NetworkChange[];
+  historyIncomplete?: boolean;
   ok: false;
   error:
     | "unsupported"
@@ -124,6 +125,7 @@ export type NetworkRequest =
       fileMode?: number;
       expected: string;
     }
+  | { op: "restoreMove"; uri: string; token: string }
   | { op: "restoreReplacement"; uri: string; token: string }
   | { op: "removeDownload"; uri: string; source: string; digest: string }
   | {
@@ -172,6 +174,7 @@ export type NetworkRequest =
   | { op: "cancelNetwork" };
 export type NetworkState = {
   changes?: NetworkChange[];
+  historyIncomplete?: boolean;
   ok: true;
   pending: boolean;
   locations: NetworkLocation[];

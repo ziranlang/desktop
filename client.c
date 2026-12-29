@@ -199,6 +199,9 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("createRemoteFolder"))) {
     return DESKTOP_REMOTE_MKDIR;
   }
+  if (zxv_equal(op, zxv_string("restoreMove"))) {
+    return DESKTOP_RESTORE_MOVE;
+  }
   if (zxv_equal(op, zxv_string("restoreReplacement"))) {
     return DESKTOP_RESTORE_REPLACEMENT;
   }
@@ -390,7 +393,7 @@ zx_value desktop_request(zx_value request) {
       if (!text(option, 16383) || zxv_char_code(option, 0) != '/') {
         return failure("invalid", "Expected an absolute download path");
       }
-    } else if (op == DESKTOP_RESTORE_REPLACEMENT) {
+    } else if (op == DESKTOP_RESTORE_REPLACEMENT || op == DESKTOP_RESTORE_MOVE) {
       option = zxv_get(request, zxv_string("token"));
       if (!text(option, 36) || zxv_length(option) != 36) {
         return failure("invalid", "Expected a saved file version");
@@ -698,7 +701,12 @@ zx_value desktop_request(zx_value request) {
   if (!object(reply)) {
     return failure("protocol", "Invalid desktop response");
   }
-  if (op == DESKTOP_NETWORK_POLL || op >= DESKTOP_MOUNTED_BROWSE) {
+  if (op == DESKTOP_NETWORK_POLL || op == DESKTOP_NETWORK_CANCEL ||
+      op >= DESKTOP_MOUNTED_BROWSE) {
+    zx_value incomplete = zxv_get(reply, zxv_string("historyIncomplete"));
+    if (!zxv_equal(incomplete, zxv_undefined()) && !is_boolean(incomplete)) {
+      return failure("protocol", "Invalid history status");
+    }
     zx_value changes = zxv_get(reply, zxv_string("changes"));
     if (!zxv_equal(changes, zxv_undefined())) {
       if (!zxv_is_array(changes) || zxv_length(changes) > 16384) {
