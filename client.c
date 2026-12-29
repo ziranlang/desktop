@@ -61,6 +61,15 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("editLauncher"))) {
     return DESKTOP_EDIT_LAUNCHER;
   }
+  if (zxv_equal(op, zxv_string("openTabs"))) {
+    return DESKTOP_WINDOWS_OPEN_TABS;
+  }
+  if (zxv_equal(op, zxv_string("selectTabs"))) {
+    return DESKTOP_WINDOWS_SELECT_TABS;
+  }
+  if (zxv_equal(op, zxv_string("pollTabs"))) {
+    return DESKTOP_WINDOWS_POLL_TABS;
+  }
   if (zxv_equal(op, zxv_string("pollWindows"))) {
     return DESKTOP_WINDOWS_POLL;
   }
@@ -294,6 +303,18 @@ zx_value desktop_request(zx_value request) {
     if (link || !zxv_equal(path, zxv_undefined())) {
       return failure("invalid", "Unexpected window location");
     }
+    if (op == DESKTOP_WINDOWS_OPEN_TABS || op == DESKTOP_WINDOWS_SELECT_TABS) {
+      option = zxv_get(request, zxv_string("paths"));
+      if (!zxv_is_array(option) || !zxv_length(option) || zxv_length(option) > 512) {
+        return failure("invalid", "Expected tab locations");
+      }
+      for (int i = 0; i < zxv_length(option); i++) {
+        zx_value item = zxv_get(option, zxv_number(i));
+        if (!text(item, 16383) || zxv_char_code(item, 0) != '/') {
+          return failure("invalid", "Expected absolute tab paths");
+        }
+      }
+    }
   } else if (op >= DESKTOP_MOUNTED_BROWSE) {
     if (!zxv_equal(path, zxv_undefined()) || !text(uri, 8192)) {
       return failure("invalid", "Expected a mounted address");
@@ -460,12 +481,12 @@ zx_value desktop_request(zx_value request) {
          !text(zxv_get(reply, zxv_string("version")), 64))) {
       return failure("protocol", "Invalid launcher details");
     }
-  } else if (op >= DESKTOP_WINDOWS_POLL) {
+  } else if (op >= DESKTOP_WINDOWS_POLL && op != DESKTOP_WINDOWS_POLL_TABS) {
     if (op == DESKTOP_WINDOWS_POLL &&
         !is_boolean(zxv_get(reply, zxv_string("closeRequested")))) {
       return failure("protocol", "Invalid window notification");
     }
-  } else if (op == DESKTOP_MANAGER_POLL) {
+  } else if (op == DESKTOP_MANAGER_POLL || op == DESKTOP_WINDOWS_POLL_TABS) {
     zx_value method = zxv_get(reply, zxv_string("method"));
     if (!is_boolean(zxv_get(reply, zxv_string("active"))) ||
         (!zxv_equal(method, zxv_string("")) &&
@@ -492,7 +513,8 @@ zx_value desktop_request(zx_value request) {
       }
     }
   }
-  if (op == DESKTOP_RECENT || op == DESKTOP_MANAGER_POLL) {
+  if (op == DESKTOP_RECENT || op == DESKTOP_MANAGER_POLL ||
+      op == DESKTOP_WINDOWS_POLL_TABS) {
     zx_value paths = zxv_get(reply, zxv_string("paths"));
     if (!zxv_is_array(paths) || zxv_length(paths) > 512) {
       return failure("protocol", "Invalid file list");

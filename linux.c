@@ -905,7 +905,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_WINDOWS_CLOSE &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_WINDOWS_POLL_TABS &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -960,7 +960,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   if (op == DESKTOP_ACTIVITY_SAMPLE) {
     return activity(desktop);
   }
-  if (op == DESKTOP_WINDOWS_POLL || op == DESKTOP_WINDOWS_CLOSE) {
+  if (op >= DESKTOP_WINDOWS_POLL) {
     if (!standalone(r) || !g_getenv("DBUS_SESSION_BUS_ADDRESS") || desktop->root < 0) {
       return status(r, "unsupported",
                     "Window groups require a standalone desktop session");
@@ -972,6 +972,28 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     if (!desktop->windows) {
       return gio_error(r, error);
     }
+    if (op == DESKTOP_WINDOWS_OPEN_TABS || op == DESKTOP_WINDOWS_SELECT_TABS) {
+      if (option.type != ZX_ARRAY || !option.heap->length ||
+          option.heap->length > 512) {
+        return status(r, "invalid", "Expected tab locations");
+      }
+      g_auto(GStrv) paths = g_new0(char *, option.heap->length + 1);
+      for (size_t i = 0; i < option.heap->length; i++) {
+        char path[ZX_FS_PATH_CAPACITY];
+        int code = fs_decode(r, option.heap->items[i], path);
+        if (code) {
+          return io_error(r, code);
+        }
+        paths[i] = g_strdup(path);
+      }
+      return windows_forward(desktop->windows, paths, op == DESKTOP_WINDOWS_SELECT_TABS,
+                             &error)
+                 ? status(r, NULL, NULL)
+                 : gio_error(r, error);
+    }
+    if (op == DESKTOP_WINDOWS_POLL_TABS && !windows_listen(desktop->windows, &error)) {
+      return gio_error(r, error);
+    }
     if (op == DESKTOP_WINDOWS_CLOSE) {
       return windows_notify(desktop->windows, &error) ? status(r, NULL, NULL)
                                                       : gio_error(r, error);
@@ -980,6 +1002,25 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
       g_main_context_iteration(NULL, FALSE);
     }
     ZxValue reply = status(r, NULL, NULL);
+    if (op == DESKTOP_WINDOWS_POLL_TABS) {
+      ZxValue paths = zx_array(r, NULL, 0);
+      GVariant *event = g_queue_pop_head(&desktop->windows->tabs);
+      const char *method = "";
+      if (event) {
+        gboolean select;
+        g_auto(GStrv) items = NULL;
+        g_variant_get(event, "(^asb)", &items, &select);
+        method = select ? "ShowItems" : "ShowFolders";
+        for (int i = 0; items[i]; i++) {
+          zx_set(r, paths, zx_number(i), fs_display(r, items[i]));
+        }
+        g_variant_unref(event);
+      }
+      put(r, reply, "method", zx_utf8(r, method));
+      put(r, reply, "paths", paths);
+      put(r, reply, "active", zx_boolean(1));
+      return reply;
+    }
     put(r, reply, "closeRequested", zx_boolean(desktop->windows->requested));
     desktop->windows->requested = FALSE;
     return reply;

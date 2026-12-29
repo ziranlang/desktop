@@ -105,7 +105,8 @@ export const inspectLauncher = desktop_request as (request: {
 export type DesktopRequest =
   | { op: "editLauncher" | "inspectLauncher"; path: string }
   | { op: "runLauncher"; path: string; version: string }
-  | { op: "pollFileManager" | "pollWindows" | "closeWindows" }
+  | { op: "openTabs" | "selectTabs"; paths: string[] }
+  | { op: "pollTabs" | "pollFileManager" | "pollWindows" | "closeWindows" }
   | { op: "recent" }
   | { op: "forgetRecent"; path: string }
   | ExtensionQuery
@@ -205,5 +206,5 @@ export const activateExtension = desktop_request as (request: {
 
 /** Opt into local file-manager requests for the lifetime of this client. */
 export const pollFileManager = desktop_request as (request: {
-  op: "pollFileManager";
+  op: "pollFileManager" | "pollTabs";
 }) => FileManagerEvent | DesktopError;

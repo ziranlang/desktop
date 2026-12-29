@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Let standalone Linux applications request that their other windows close.
+- Let standalone Linux applications request that their other windows close or open local paths as tabs.
 - Open mounted server documents with Linux applications that support URIs.
 - Record opened local files in Recent when Linux desktop privacy settings allow it.
 - Reopen server addresses and desktop locations in separate standalone windows on Linux.
