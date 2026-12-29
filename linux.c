@@ -29,6 +29,8 @@ typedef struct {
   struct ExtensionSession *extensions;
   DeviceOperation *job;
   GTask *network;
+  GQueue versions;
+  gsize version_bytes;
   struct FileManager *manager;
   WindowGroup *windows;
   gboolean full_root;
@@ -955,7 +957,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_REMOTE_RESTORE &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_RESTORE_REPLACEMENT &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -1199,6 +1201,7 @@ static void dispose(void *data) {
     g_bus_unown_name(desktop->manager->owner);
   }
   cancel_network(desktop);
+  g_queue_clear_full(&desktop->versions, release_version);
   dispose_extensions(desktop->extensions);
   if (desktop->job) {
     DeviceOperation *job = desktop->job;

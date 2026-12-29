@@ -9,6 +9,7 @@ export type NetworkChange = {
   originRevision?: string;
   previousMode?: number;
   digest?: string;
+  token?: string;
 };
 export type DesktopError = {
   changes?: NetworkChange[];
@@ -123,6 +124,7 @@ export type NetworkRequest =
       fileMode?: number;
       expected: string;
     }
+  | { op: "restoreReplacement"; uri: string; token: string }
   | { op: "removeDownload"; uri: string; source: string; digest: string }
   | {
       op: "removeCreatedRemote" | "restoreTrashedRemote";

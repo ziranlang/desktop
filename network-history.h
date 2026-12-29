@@ -4,6 +4,7 @@ typedef struct {
   char *uri;
   char *revision;
   char *local, *origin, *origin_revision;
+  SavedVersion *version;
   int previous_mode;
   char *digest;
 } NetworkChange;
@@ -15,6 +16,7 @@ static void free_change(gpointer data) {
   g_free(item->local);
   g_free(item->origin);
   g_free(item->origin_revision);
+  g_clear_pointer(&item->version, release_version);
   g_free(item->digest);
   g_free(item);
 }
@@ -103,9 +105,26 @@ static void server_addition(NetworkJob *job, GFile *target, GFile *source,
   g_clear_pointer(&job->manifest, g_ptr_array_unref);
 }
 
-static void publish_changes(ZxRuntime *r, ZxValue reply, NetworkJob *job) {
+enum {
+  VERSION_LIMIT = 32 * 1024 * 1024,
+  VERSION_BUDGET = 2 * VERSION_LIMIT,
+  VERSION_COUNT = 128
+};
+
+static void forget_version(Desktop *desktop, SavedVersion *version) {
+  if (g_queue_remove(&desktop->versions, version)) {
+    desktop->version_bytes -= version->cost;
+    release_version(version);
+  }
+}
+
+static void publish_changes(Desktop *desktop, ZxValue reply, NetworkJob *job) {
+  ZxRuntime *r = desktop->runtime;
   if (!job->changes) {
     return;
+  }
+  if (job->restore) {
+    forget_version(desktop, job->restore);
   }
   ZxValue changes = zx_array(r, NULL, 0);
   for (guint i = 0; i < job->changes->len; i++) {
@@ -113,6 +132,16 @@ static void publish_changes(ZxRuntime *r, ZxValue reply, NetworkJob *job) {
     ZxValue item = zx_object(r, NULL, NULL, 0);
     put(r, item, "uri", zx_utf8(r, change->uri));
     put(r, item, "revision", zx_utf8(r, change->revision));
+    if (change->version) {
+      SavedVersion *v = change->version;
+      while (desktop->version_bytes + v->cost > VERSION_BUDGET ||
+             desktop->versions.length >= VERSION_COUNT) {
+        forget_version(desktop, g_queue_peek_head(&desktop->versions));
+      }
+      g_queue_push_tail(&desktop->versions, g_atomic_rc_box_acquire(v));
+      desktop->version_bytes += v->cost;
+      put(r, item, "token", zx_utf8(r, v->token));
+    }
     if (change->local) {
       put(r, item, "local", fs_display(r, change->local));
     }

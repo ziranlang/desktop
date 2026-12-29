@@ -199,6 +199,9 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("createRemoteFolder"))) {
     return DESKTOP_REMOTE_MKDIR;
   }
+  if (zxv_equal(op, zxv_string("restoreReplacement"))) {
+    return DESKTOP_RESTORE_REPLACEMENT;
+  }
   if (zxv_equal(op, zxv_string("restoreTrashedRemote"))) {
     return DESKTOP_REMOTE_RESTORE;
   }
@@ -386,6 +389,11 @@ zx_value desktop_request(zx_value request) {
       option = zxv_get(request, zxv_string("source"));
       if (!text(option, 16383) || zxv_char_code(option, 0) != '/') {
         return failure("invalid", "Expected an absolute download path");
+      }
+    } else if (op == DESKTOP_RESTORE_REPLACEMENT) {
+      option = zxv_get(request, zxv_string("token"));
+      if (!text(option, 36) || zxv_length(option) != 36) {
+        return failure("invalid", "Expected a saved file version");
       }
     } else if (op == DESKTOP_REMOTE_UNCREATE || op == DESKTOP_REMOTE_RESTORE) {
       option = zxv_get(request, zxv_string("digest"));
@@ -704,6 +712,7 @@ zx_value desktop_request(zx_value request) {
         zx_value mode = zxv_get(item, zxv_string("previousMode"));
         zx_value revision = zxv_get(item, zxv_string("revision"));
         zx_value digest = zxv_get(item, zxv_string("digest"));
+        zx_value token = zxv_get(item, zxv_string("token"));
         zx_value local = zxv_get(item, zxv_string("local"));
         zx_value origin = zxv_get(item, zxv_string("origin"));
         zx_value original = zxv_get(item, zxv_string("originRevision"));
@@ -717,6 +726,8 @@ zx_value desktop_request(zx_value request) {
              (!text(local, 16383) || zxv_char_code(local, 0) != '/')) ||
             (!zxv_equal(mode, zxv_undefined()) &&
              !(bits >= 0 && bits <= 0777 && bits == (int)bits)) ||
+            (!zxv_equal(token, zxv_undefined()) &&
+             (!text(token, 36) || zxv_length(token) != 36)) ||
             (!zxv_equal(digest, zxv_undefined()) &&
              (!text(digest, 64) || zxv_length(digest) != 64))) {
           return failure("protocol", "Invalid server change");

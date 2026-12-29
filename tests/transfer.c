@@ -35,6 +35,66 @@ static void test_pause(gboolean stop) {
   g_clear_object(&desktop.network);
 }
 
+static void test_replaced_download(int folder, GFile *source, GCancellable *cancel) {
+  g_autofree char *path = g_build_filename(g_get_home_dir(), "Downloads", NULL);
+  g_autofree char *uri = g_file_get_uri(source);
+  g_autoptr(GError) error = NULL;
+  const char *name = "version";
+  int fd = openat(folder, name, O_CREAT | O_EXCL | O_WRONLY, 0600);
+  g_assert_cmpint(fd, >=, 0);
+  g_assert_cmpint(write(fd, "old\0file", 8), ==, 8);
+  g_assert_cmpint(fchmod(fd, 0640), ==, 0);
+  close(fd);
+  NetworkJob copy = {.op = DESKTOP_DOWNLOAD,
+                     .local = path,
+                     .uri = uri,
+                     .replace = TRUE,
+                     .replaceable = TRUE};
+  g_assert_true(version_fits(&copy, VERSION_LIMIT));
+  g_assert_false(version_fits(&copy, VERSION_LIMIT + 1));
+  g_assert_cmpint(fstatat(folder, name, &copy.previous, AT_SYMLINK_NOFOLLOW), ==, 0);
+  download_item(&copy, source, folder, 0, name, cancel, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(copy.changes);
+  NetworkChange *saved = copy.changes->pdata[0];
+  g_assert_nonnull(saved->version);
+  NetworkJob undo = {.op = DESKTOP_RESTORE_REPLACEMENT,
+                     .fd = folder,
+                     .local = path,
+                     .uri = uri,
+                     .name = "version",
+                     .restore = saved->version};
+  restore_local_version(&undo, cancel, &error);
+  g_assert_no_error(error);
+  struct stat st;
+  g_assert_cmpint(fstatat(folder, name, &st, AT_SYMLINK_NOFOLLOW), ==, 0);
+  g_assert_cmpuint(st.st_mode & 0777, ==, 0640);
+  g_assert_cmpint(st.st_mtim.tv_nsec, ==, copy.previous.st_mtim.tv_nsec);
+  char data[12];
+  fd = openat(folder, name, O_RDONLY | O_NOFOLLOW);
+  g_assert_cmpint(read(fd, data, sizeof data), ==, 8);
+  g_assert_cmpmem(data, 8, "old\0file", 8);
+  close(fd);
+  NetworkChange *restored = undo.changes->pdata[0];
+  NetworkJob redo = {.op = DESKTOP_RESTORE_REPLACEMENT,
+                     .fd = folder,
+                     .local = path,
+                     .uri = uri,
+                     .name = "version",
+                     .restore = restored->version};
+  g_assert_cmpint(unlinkat(folder, name, 0), ==, 0);
+  g_assert_cmpint(symlinkat("file name.txt", folder, name), ==, 0);
+  restore_local_version(&redo, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+  g_assert_cmpint(fstatat(folder, name, &st, AT_SYMLINK_NOFOLLOW), ==, 0);
+  g_assert_true(S_ISLNK(st.st_mode));
+  g_assert_cmpint(unlinkat(folder, name, 0), ==, 0);
+  g_ptr_array_unref(undo.changes);
+  g_ptr_array_unref(copy.changes);
+  g_free(copy.expected);
+  g_print("Binary contents, mode, timestamp and replaced symlink guard passed\n");
+}
+
 int main(void) {
   test_pause(FALSE);
   test_pause(TRUE);
@@ -99,6 +159,7 @@ int main(void) {
   g_assert_cmpint(errno, ==, ENOENT);
   g_assert_cmpint(fstatat(downloads, "file name.txt", &link_info, AT_SYMLINK_NOFOLLOW),
                   ==, 0);
+  test_replaced_download(downloads, text, cancel);
   close(downloads);
   download_item(&progress, docs, home, 0, NULL, cancel, &error);
   g_assert_no_error(error);

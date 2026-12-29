@@ -47,6 +47,34 @@ function run(request: NetworkRequest) {
   return result;
 }
 
+function checkReplacement(request: NetworkRequest, local: boolean) {
+  const copy = run(request);
+  const change = copy.changes?.[0];
+  if (!copy.ok || !change?.token || !!change.local !== local) {
+    throw "Missing replacement receipt " + JSON.stringify(copy);
+  }
+  const undo: NetworkRequest = {
+    op: "restoreReplacement",
+    uri: change.uri,
+    token: change.token
+  };
+  if (
+    run({ ...undo, uri: serverRoot + "unrelated" }).ok ||
+    run({ ...undo, token: "00000000-0000-0000-0000-000000000000" }).ok
+  ) {
+    throw "Accepted an unrelated replacement";
+  }
+  const restored = run(undo);
+  const redo = restored.changes?.[0];
+  if (!restored.ok || !redo?.token || redo.token === change.token || run(undo).ok) {
+    throw "Replacement undo failed " + JSON.stringify(restored);
+  }
+  const redone = run({ op: "restoreReplacement", uri: redo.uri, token: redo.token });
+  if (!redone.ok || !redone.changes?.[0]?.token) {
+    throw "Replacement redo failed " + JSON.stringify(redone);
+  }
+}
+
 const top = run({ op: "browseMounted", uri: connected.uri || uri });
 if (
   !top.ok ||
@@ -245,18 +273,17 @@ const conflict = run({ op: "download", uri: source, directory });
 if (conflict.ok || !conflict.replaceable || conflict.error !== "exists") {
   throw "Expected a download conflict";
 }
-if (
-  !run({
+checkReplacement(
+  {
     op: "download",
     uri: source,
     directory,
     direct: true,
     replace: true,
     verify: true
-  }).ok
-) {
-  throw "Replace download failed";
-}
+  },
+  true
+);
 if (run({ op: "download", uri: source, directory, replace: true, merge: true }).ok) {
   throw "Conflicting flags";
 }
@@ -297,29 +324,27 @@ if (put.transferred !== 11) {
 if (run({ op: "upload", uri: root, source: local }).ok) {
   throw "Upload replaced file";
 }
-if (
-  !run({
+checkReplacement(
+  {
     op: "upload",
     uri: root,
     source: local,
     direct: true,
     replace: true,
     verify: true
-  }).ok
-) {
-  throw "Replace upload failed";
-}
-if (
-  !run({
+  },
+  false
+);
+checkReplacement(
+  {
     op: "copyRemote",
     uri: source,
     destination: root,
     replace: true,
     verify: true
-  }).ok
-) {
-  throw "Replace server copy failed";
-}
+  },
+  false
+);
 const check = run({ op: "browseMounted", uri: root });
 if (!check.ok || check.locations.length !== 3) {
   throw JSON.stringify(check);
