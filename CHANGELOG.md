@@ -6,7 +6,7 @@
 - Check selected server items for changes before renames, removal and transfers.
 - Change permissions recursively and verify undo of created files, copies and other changes on mounted servers.
 - Identify and restore unchanged server Trash entries when GIO provides a verifiable original location.
-- Verify downloads and moves between local and mounted folders before undo.
+- Verify downloads, moves and newly copied items in merged folders before undo.
 - Allow direct transfers of new files to, from and between mounted servers.
 - Receive supported server addresses in desktop file manager requests and identify server mounts with local FUSE paths.
 - Set the default desktop application for a known file type from a server document.

@@ -456,6 +456,36 @@ const copiedFiles = run({ op: "browseMounted", uri: copied });
 if (!copiedFiles.ok || copiedFiles.locations[0].size !== 11) {
   throw JSON.stringify(copiedFiles);
 }
+const addition = duplicate.changes?.[0];
+if (
+  !addition?.digest ||
+  !addition.origin ||
+  !addition.originRevision ||
+  addition.origin !== source ||
+  addition.uri !== copiedFiles.locations[0].uri ||
+  duplicate.changes?.length !== 1
+) {
+  throw JSON.stringify(duplicate);
+}
+const removedAddition = run({
+  op: "removeCreatedRemote",
+  uri: addition.uri,
+  expected: addition.revision,
+  digest: addition.digest
+});
+if (!removedAddition.ok) {
+  throw JSON.stringify(removedAddition);
+}
+const replayAddition = run({
+  op: "copyRemote",
+  uri: addition.origin,
+  expected: addition.originRevision,
+  destination: copied
+});
+if (!replayAddition.ok) {
+  throw JSON.stringify(replayAddition);
+}
+console.log("WebDAV copy merge removed and recreated only its new child");
 const move = run({
   op: "moveRemote",
   uri: copiedFiles.locations[0].uri,
@@ -475,6 +505,38 @@ if (run({ op: "deleteRemote", uri: root }).ok) {
   throw "Deleted root";
 }
 // A merge waits inside the current recursion, without restarting earlier copies.
+const uploadedPart = run({
+  op: "upload",
+  source: directory,
+  uri: destination.uri,
+  name: "Other folder",
+  merge: true
+});
+const part = uploadedPart.changes?.[0];
+if (
+  !uploadedPart.ok ||
+  !part?.digest ||
+  part.local !== local ||
+  part.uri !== addition.uri
+) {
+  throw JSON.stringify(uploadedPart);
+}
+if (
+  !run({
+    op: "removeCreatedRemote",
+    uri: part.uri,
+    expected: part.revision,
+    digest: part.digest
+  }).ok
+) {
+  throw "Upload merge could not be undone";
+}
+const stillEmpty = run({ op: "browseMounted", uri: copied });
+if (!stillEmpty.ok || stillEmpty.locations.length) {
+  throw JSON.stringify(stillEmpty);
+}
+console.log("WebDAV upload merge preserved the original directory");
+
 function resolveChild(
   request: NetworkRequest,
   action: "skip" | "keep" | "replace" | "cancel",

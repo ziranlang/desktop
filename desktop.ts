@@ -5,6 +5,8 @@ export type NetworkChange = {
   uri: string;
   revision: string;
   local?: string;
+  origin?: string;
+  originRevision?: string;
   previousMode?: number;
   digest?: string;
 };

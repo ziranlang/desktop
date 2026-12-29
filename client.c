@@ -705,9 +705,14 @@ zx_value desktop_request(zx_value request) {
         zx_value revision = zxv_get(item, zxv_string("revision"));
         zx_value digest = zxv_get(item, zxv_string("digest"));
         zx_value local = zxv_get(item, zxv_string("local"));
+        zx_value origin = zxv_get(item, zxv_string("origin"));
+        zx_value original = zxv_get(item, zxv_string("originRevision"));
         double bits = zxv_is_number(mode) ? zxv_as_number(mode) : -1;
         if (!text(zxv_get(item, zxv_string("uri")), 8192) || !text(revision, 64) ||
             zxv_length(revision) != 64 ||
+            (!zxv_equal(origin, zxv_undefined()) &&
+             (!text(origin, 8192) || !text(original, 64) ||
+              zxv_length(original) != 64)) ||
             (!zxv_equal(local, zxv_undefined()) &&
              (!text(local, 16383) || zxv_char_code(local, 0) != '/')) ||
             (!zxv_equal(mode, zxv_undefined()) &&

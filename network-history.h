@@ -3,7 +3,7 @@
 typedef struct {
   char *uri;
   char *revision;
-  char *local;
+  char *local, *origin, *origin_revision;
   int previous_mode;
   char *digest;
 } NetworkChange;
@@ -13,6 +13,8 @@ static void free_change(gpointer data) {
   g_free(item->uri);
   g_free(item->revision);
   g_free(item->local);
+  g_free(item->origin);
+  g_free(item->origin_revision);
   g_free(item->digest);
   g_free(item);
 }
@@ -52,11 +54,11 @@ static char *output_digest(GPtrArray *manifest) {
   return g_strdup(g_checksum_get_string(sum));
 }
 
-static void record_server_change(NetworkJob *job, GFile *file, GFileInfo *info,
-                                 int mode) {
+static NetworkChange *record_server_change(NetworkJob *job, GFile *file,
+                                           GFileInfo *info, int mode) {
   g_autofree char *uri = g_file_get_uri(file);
   if (network_kind(uri) != NETWORK_SERVER) {
-    return;
+    return NULL;
   }
   NetworkChange *change = g_new0(NetworkChange, 1);
   change->uri = g_steal_pointer(&uri);
@@ -69,6 +71,36 @@ static void record_server_change(NetworkJob *job, GFile *file, GFileInfo *info,
     job->changes = g_ptr_array_new_with_free_func(free_change);
   }
   g_ptr_array_add(job->changes, change);
+  return change;
+}
+
+/* In a copy merge each new child of an existing folder owns one manifest.
+ * Nested writes join that manifest. Previously existing folders and skipped
+ * or overwritten files are never included in an inverse removal. */
+static gboolean start_addition(NetworkJob *job) {
+  if (!job->merge || job->manifest || (job->changes && job->changes->len >= 16384) ||
+      (job->op != DESKTOP_UPLOAD && job->op != DESKTOP_DOWNLOAD &&
+       job->op != DESKTOP_REMOTE_COPY)) {
+    return FALSE;
+  }
+  job->manifest = g_ptr_array_new_with_free_func(g_free);
+  return TRUE;
+}
+
+static void server_addition(NetworkJob *job, GFile *target, GFile *source,
+                            GFileInfo *before, GCancellable *cancel) {
+  g_autoptr(GFileInfo) info = g_file_query_info(
+      target, REVISION_INFO, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, NULL);
+  if (info && job->manifest && job->manifest->len && job->manifest->len <= 16384) {
+    NetworkChange *change = record_server_change(job, target, info, -1);
+    if (change && source) {
+      change->origin = g_file_get_uri(source);
+      change->origin_revision = server_revision(change->origin, before);
+    } else if (change) {
+      change->local = g_strdup(job->local);
+    }
+  }
+  g_clear_pointer(&job->manifest, g_ptr_array_unref);
 }
 
 static void publish_changes(ZxRuntime *r, ZxValue reply, NetworkJob *job) {
@@ -83,6 +115,10 @@ static void publish_changes(ZxRuntime *r, ZxValue reply, NetworkJob *job) {
     put(r, item, "revision", zx_utf8(r, change->revision));
     if (change->local) {
       put(r, item, "local", fs_display(r, change->local));
+    }
+    if (change->origin) {
+      put(r, item, "origin", zx_utf8(r, change->origin));
+      put(r, item, "originRevision", zx_utf8(r, change->origin_revision));
     }
     if (change->previous_mode >= 0) {
       put(r, item, "previousMode", zx_number(change->previous_mode));

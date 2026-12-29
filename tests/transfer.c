@@ -113,7 +113,13 @@ int main(void) {
   g_assert_nonnull(error);
   g_clear_error(&error);
   g_assert_cmpuint(transferred_bytes(&progress), ==, 45);
-  NetworkJob merge = {.merge = TRUE, .direct = TRUE};
+  g_autofree char *docs_uri = g_file_get_uri(docs);
+  g_autofree char *base = g_strdup(g_get_home_dir());
+  NetworkJob merge = {.op = DESKTOP_DOWNLOAD,
+                      .uri = docs_uri,
+                      .local = base,
+                      .merge = TRUE,
+                      .direct = TRUE};
   g_assert_cmpint(mkdirat(home, "Merged", 0700), ==, 0);
   g_assert_cmpint(mkdirat(home, "Merged/Board", 0700), ==, 0);
   g_assert_cmpint(mkdirat(home, "Merged/Board/Keep", 0700), ==, 0);
@@ -121,6 +127,26 @@ int main(void) {
   g_assert_no_error(error);
   g_assert_cmpint(faccessat(home, "Merged/Board/Keep", F_OK, 0), ==, 0);
   g_assert_cmpint(faccessat(home, "Merged/Board/.hidden", F_OK, 0), ==, 0);
+  g_assert_nonnull(merge.changes);
+  g_assert_cmpuint(merge.changes->len, ==, 3);
+  for (guint i = 0; i < merge.changes->len; i++) {
+    NetworkChange *item = merge.changes->pdata[i];
+    g_autofree char *name = g_path_get_basename(item->local);
+    g_autofree char *parent = g_path_get_dirname(item->local);
+    g_assert_true(g_str_has_prefix(parent, base));
+    NetworkJob remove = {.op = DESKTOP_REMOVE_DOWNLOAD,
+                         .name = name,
+                         .digest = item->digest,
+                         .history_parent = fs_open_rooted(home, parent + strlen(base))};
+    check_download(&remove, cancel, &error);
+    close(remove.history_parent);
+    g_assert_no_error(error);
+    g_assert_false(g_file_test(item->local, G_FILE_TEST_EXISTS));
+  }
+  g_assert_cmpint(faccessat(home, "Merged/Board/Keep", F_OK, 0), ==, 0);
+  g_clear_pointer(&merge.changes, g_ptr_array_unref);
+  g_clear_pointer(&merge.expected, g_free);
+  merge.op = DESKTOP_UPLOAD;
   g_assert_cmpint(symlinkat("Merged", home, "Redirect"), ==, 0);
   download_item(&merge, docs, home, 0, "Redirect", cancel, &error);
   g_assert_nonnull(error);
@@ -131,6 +157,9 @@ int main(void) {
   upload_item(&merge, folder, root, merged, 0, cancel, &error);
   g_assert_no_error(error);
   g_assert_true(g_file_query_exists(kept, cancel));
+  g_assert_nonnull(merge.changes);
+  g_assert_cmpuint(merge.changes->len, ==, 3);
+  g_clear_pointer(&merge.changes, g_ptr_array_unref);
   verify_transfer(&progress, docs, merged, FALSE, 0, cancel, &error);
   g_assert_no_error(error);
   close(folder);

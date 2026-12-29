@@ -36,20 +36,25 @@ static void record_download(NetworkJob *job, int parent, const char *name,
   }
 }
 
-static void download_receipt(NetworkJob *job, const char *name) {
+static void download_receipt(NetworkJob *job, const char *name, GFile *source,
+                             GFileInfo *before) {
   if (!job->manifest || !job->manifest->len) {
     return;
   }
   NetworkChange *change = g_new0(NetworkChange, 1);
-  change->uri = g_strdup(job->uri);
+  change->uri = source ? g_file_get_uri(source) : g_strdup(job->uri);
   change->local = g_build_filename(job->local, name, NULL);
   change->digest = output_digest(job->manifest);
-  change->revision = g_strdup(job->expected ? job->expected : change->digest);
+  change->revision = source ? server_revision(change->uri, before)
+                            : g_strdup(job->expected ? job->expected : change->digest);
   change->previous_mode = -1;
   if (!job->changes) {
     job->changes = g_ptr_array_new_with_free_func(free_change);
   }
   g_ptr_array_add(job->changes, change);
+  if (source) {
+    g_clear_pointer(&job->manifest, g_ptr_array_unref);
+  }
 }
 
 typedef struct {

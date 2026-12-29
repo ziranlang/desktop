@@ -242,12 +242,12 @@ static gboolean selected_revision(NetworkJob *job, GFileInfo *info, GError **err
 static GFileInfo *transfer_info(NetworkJob *job, GFile *file, unsigned depth,
                                 GCancellable *cancel, GError **error) {
   gboolean check = !depth && (job->expected || job->op == DESKTOP_DOWNLOAD);
-  GFileInfo *info =
-      g_file_query_info(file,
-                        check ? REVISION_INFO
-                              : "standard::type,standard::size,standard::is-symlink,"
-                                "standard::symlink-target",
-                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+  GFileInfo *info = g_file_query_info(
+      file,
+      (check || job->merge) ? REVISION_INFO
+                            : "standard::type,standard::size,standard::is-symlink,"
+                              "standard::symlink-target",
+      G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
   if (info && check && !job->expected) {
     job->expected = server_revision(job->uri, info);
   }
@@ -358,7 +358,7 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
   }
   gboolean overwrite = !depth && job->replace && job->replaceable;
   struct stat previous = job->previous;
-  if (depth && job->interactive) {
+  if (depth && job->interactive && !job->manifest) {
     struct stat st;
     if (!fstatat(folder, name, &st, AT_SYMLINK_NOFOLLOW)) {
       if (!(type == G_FILE_TYPE_DIRECTORY && S_ISDIR(st.st_mode))) {
@@ -412,12 +412,14 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
     if (!children) {
       return;
     }
-    if (mkdirat(folder, name, 0700) && !(job->merge && errno == EEXIST)) {
+    gboolean created = !mkdirat(folder, name, 0700);
+    if (!created && !(job->merge && errno == EEXIST && !job->manifest)) {
       int issue = errno;
       g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
                           g_strerror(issue));
       return;
     }
+    gboolean addition = created && start_addition(job);
     int target = openat(folder, name, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (target < 0) {
       int issue = errno;
@@ -436,13 +438,23 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
                             "Invalid server child location");
         break;
       }
+      char *parent_path = job->local;
+      g_autofree char *child_path =
+          job->merge && parent_path ? g_build_filename(parent_path, name, NULL) : NULL;
+      if (child_path) {
+        job->local = child_path;
+      }
       download_item(job, child, target, depth + 1, NULL, cancel, error);
+      job->local = parent_path;
     }
     struct stat opened;
     if (!*error && job->manifest) {
       record_download(job, folder, name, fstat(target, &opened) ? NULL : &opened, "");
     }
     close(target);
+    if (addition && !*error) {
+      download_receipt(job, name, file, info);
+    }
     if (*error && !depth) {
       g_prefix_error(error, "Incomplete download of %s: ", name);
     }
@@ -463,6 +475,7 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
     return;
   }
   int issue = 0;
+  gboolean addition = !overwrite && start_addition(job);
   g_autoptr(GChecksum) sum = job->manifest ? g_checksum_new(G_CHECKSUM_SHA256) : NULL;
   g_autofree char *buffer = g_malloc(65536);
   while (!issue && transfer_ready_for_io(job, cancel, error)) {
@@ -520,6 +533,9 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
   }
   if (!issue && !*error && sum) {
     record_download(job, folder, name, &opened, g_checksum_get_string(sum));
+    if (addition) {
+      download_receipt(job, name, file, info);
+    }
   }
   if (issue && !*error) {
     g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
@@ -669,12 +685,13 @@ static void finish_output(NetworkJob *job, GFileOutputStream *out, GFile *stage,
  * overwrite a file, including when a child changes type mid-transfer. */
 static gboolean prepare_folder(NetworkJob *job, GFile *target, GCancellable *cancel,
                                GError **error) {
-  if (job->merge && server_folder(target, cancel)) {
+  if (job->merge && !job->manifest && server_folder(target, cancel)) {
     return TRUE;
   }
   if (!g_file_make_directory(target, cancel, error)) {
     return FALSE;
   }
+  start_addition(job);
   record_output(job, target, "folder", "");
   return TRUE;
 }
@@ -693,7 +710,7 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
   }
   g_autoptr(GFileInfo) replacement = NULL;
   g_autoptr(GFile) resolved = NULL;
-  if (depth && job->interactive) {
+  if (depth && job->interactive && !job->manifest) {
     resolved =
         remote_child(job, target, S_ISDIR(st.st_mode), &replacement, cancel, error);
     if (!resolved) {
@@ -718,10 +735,12 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
                           g_strerror(issue));
       return;
     }
+    gboolean enclosing = job->manifest != NULL;
     if (!prepare_folder(job, target, cancel, error)) {
       closedir(children);
       return;
     }
+    gboolean addition = !enclosing && job->manifest;
     while (!*error && !g_cancellable_set_error_if_cancelled(cancel, error)) {
       errno = 0;
       struct dirent *entry = readdir(children);
@@ -751,10 +770,20 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
         break;
       }
       g_autoptr(GFile) destination = g_file_get_child(target, name);
+      char *parent_path = job->local;
+      g_autofree char *child_path =
+          job->merge && parent_path ? g_build_filename(parent_path, name, NULL) : NULL;
+      if (child_path) {
+        job->local = child_path;
+      }
       upload_item(job, child, target, destination, depth + 1, cancel, error);
+      job->local = parent_path;
       close(child);
     }
     closedir(children);
+    if (!*error && addition) {
+      server_addition(job, target, NULL, NULL, cancel);
+    }
     if (*error && !depth) {
       g_prefix_error(error, "Incomplete folder upload: ");
     }
@@ -764,6 +793,7 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
       !remote_available(target, cancel, error)) {
     return;
   }
+  gboolean addition = !replacement && start_addition(job);
   /* Read the verified descriptor even if the original pathname changes. */
   g_autoptr(GFile) stage =
       transfer_output(job, directory, target, depth, replacement, ".zx-upload-");
@@ -800,6 +830,9 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
   finish_output(job, out, stage, target, depth, replacement, cancel, error);
   if (!*error && sum) {
     record_output(job, target, "file", g_checksum_get_string(sum));
+    if (addition) {
+      server_addition(job, target, NULL, NULL, cancel);
+    }
   }
 }
 
@@ -835,7 +868,11 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
         return;
       }
       if (g_file_make_symbolic_link(target, text, cancel, error)) {
+        gboolean addition = start_addition(job);
         record_output(job, target, "link", text);
+        if (addition) {
+          server_addition(job, target, source, info, cancel);
+        }
       }
     } else {
       g_file_delete(source, cancel, error);
@@ -849,7 +886,7 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
   }
   g_autoptr(GFileInfo) replacement = NULL;
   g_autoptr(GFile) resolved = NULL;
-  if (target && depth && job->interactive) {
+  if (target && depth && job->interactive && !job->manifest) {
     resolved = remote_child(job, target, type == G_FILE_TYPE_DIRECTORY, &replacement,
                             cancel, error);
     if (!resolved) {
@@ -866,9 +903,11 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
     g_autoptr(GFileEnumerator) children =
         g_file_enumerate_children(source, "standard::name,standard::size",
                                   G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+    gboolean enclosing = job->manifest != NULL;
     if (!children || (target && !prepare_folder(job, target, cancel, error))) {
       return;
     }
+    gboolean addition = !enclosing && job->manifest;
     while (!*error && !g_cancellable_set_error_if_cancelled(cancel, error)) {
       GFile *child = NULL;
       if (!g_file_enumerator_iterate(children, NULL, &child, cancel, error) || !child) {
@@ -888,7 +927,11 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
     if (*error || !g_file_enumerator_close(children, cancel, error)) {
       return;
     }
+    if (addition) {
+      server_addition(job, target, source, info, cancel);
+    }
   } else if (target) {
+    gboolean addition = !replacement && start_addition(job);
     if (job->merge && !job->interactive && depth &&
         !remote_available(target, cancel, error)) {
       return;
@@ -923,6 +966,9 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
     finish_output(job, out, stage, target, depth, replacement, cancel, error);
     if (!*error && sum) {
       record_output(job, target, "file", g_checksum_get_string(sum));
+      if (addition) {
+        server_addition(job, target, source, info, cancel);
+      }
     }
   }
   if (!target) {
@@ -1357,7 +1403,7 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
                       cancel, error);
     }
     if (!*error) {
-      download_receipt(job, name);
+      download_receipt(job, name, NULL, NULL);
     }
     return;
   }
