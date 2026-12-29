@@ -216,6 +216,10 @@ export type LauncherInfo = {
   ok: true;
   command: string;
   version: string;
+  /** Installed launchers and launchers the owner approved with these contents. */
+  trusted: boolean;
+  /** The address a link launcher opens. */
+  url?: string;
   name?: string;
   icon?: string;
 };
@@ -223,9 +227,12 @@ export const inspectLauncher = desktop_request as (request: {
   op: "inspectLauncher";
   path: string;
 }) => LauncherInfo | DesktopError;
+/** `offerDefault` lets the user also make the choice the default application. */
+export type ChooseRequest = { op: "choose"; offerDefault?: boolean } & DesktopLocation;
 export type DesktopRequest =
   | { op: "editLauncher" | "inspectLauncher"; path: string }
-  | { op: "runLauncher"; path: string; version: string }
+  /** `trust` marks the inspected contents as secure before launching them. */
+  | { op: "runLauncher"; path: string; version: string; trust?: boolean }
   | { op: "openTabs" | "selectTabs"; paths: string[] }
   | { op: "pollTabs" | "pollFileManager" | "pollWindows" | "closeWindows" }
   | { op: "recent" }
@@ -238,7 +245,8 @@ export type DesktopRequest =
   | { op: "action"; path: string; argv: string[]; startupName?: string }
   | { op: "devices" }
   | { op: "capabilities" | "volumes" | "activity" }
-  | ({ op: "handlers" | "choose" } & DesktopLocation)
+  | ({ op: "handlers" } & DesktopLocation)
+  | ChooseRequest
   | ({ op: "open"; handler?: string } & DesktopLocation)
   | ({ op: "setDefault"; handler: string } & DesktopLocation)
   | { op: "newWindow"; uri: string }
@@ -310,7 +318,7 @@ export const desktopVolumes = desktop_request as (request: {
   op: "volumes";
 }) => VolumeResult | DesktopError;
 export const chooseHandler = desktop_request as (
-  request: { op: "choose" } & DesktopLocation
+  request: ChooseRequest
 ) => ChoiceResult | DesktopError;
 
 export const desktopNetwork = desktop_request as (

@@ -204,30 +204,7 @@ static ZxValue handlers(ZxRuntime *r, const char *mime, gboolean link) {
   return result;
 }
 
-static ZxValue choose(ZxRuntime *r, const char *mime) {
-  if (!toolkit()) {
-    return status(r, "unavailable", "No application chooser display");
-  }
-  GtkWidget *dialog =
-      gtk_app_chooser_dialog_new_for_content_type(NULL, GTK_DIALOG_MODAL, mime);
-  int response = gtk_dialog_run(GTK_DIALOG(dialog));
-  GAppInfo *app = response == GTK_RESPONSE_OK
-                      ? gtk_app_chooser_get_app_info(GTK_APP_CHOOSER(dialog))
-                      : NULL;
-  gtk_widget_destroy(dialog);
-  if (!app) {
-    return status(r, "cancelled", "No application selected");
-  }
-  ZxValue result;
-  if (g_app_info_get_id(app)) {
-    result = status(r, NULL, NULL);
-    put(r, result, "handler", handler(r, app));
-  } else {
-    result = status(r, "unsupported", "The selected application has no desktop ID");
-  }
-  g_object_unref(app);
-  return result;
-}
+#include "chooser.h"
 
 static void remember_file(GFile *file, const char *mime, GAppInfo *app) {
   if (!toolkit()) {
@@ -261,7 +238,7 @@ static ZxValue application(ZxRuntime *r, DesktopCommand op, const char *mime,
     return handlers(r, mime, link);
   }
   if (op == DESKTOP_CHOOSE) {
-    return choose(r, mime);
+    return choose(r, mime, link, option.type == ZX_BOOLEAN && option.number != 0);
   }
   GAppInfo *app = NULL;
   if (option.type == ZX_VOID && op == DESKTOP_OPEN) {
@@ -1144,6 +1121,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
              g_str_has_suffix(g_uri_get_path(parsed), "/"))) {
           return status(r, "unsupported",
                         "Cannot identify the file type from this server name");
+        }
+        if (op == DESKTOP_CHOOSE && uncertain) {
+          option = zx_boolean(0);
         }
         return application(r, op, mime, uri, TRUE, option, FALSE);
       }

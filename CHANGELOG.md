@@ -17,6 +17,7 @@
 - Merge mounted folders during copies and moves and resolve nested conflicts with Skip, Keep both or Replace.
 - Report per-item Trash support and move mounted items to Trash only when the server permits it.
 - Choose a URI-capable application for documents on mounted servers.
+- Add a custom command in the application chooser, remove it again or make the choice the default application.
 
 - Create empty files on mounted servers without replacing existing items.
 - Report available volume UUIDs and automatic mount recommendations for removable media.
@@ -31,5 +32,5 @@
 - Reopen server addresses and desktop locations in separate standalone windows on Linux.
 - Copy, move and permanently delete items within mounted servers, including folders.
 - Browse mounted folders, create folders, rename items and transfer files and folder trees on Linux without requiring GVfs FUSE.
-- Inspect and launch reviewed Linux application shortcuts, or edit them with the Xfce launcher editor.
+- Inspect and launch reviewed Linux application and link shortcuts, share approved launchers with Xfce, or edit them with the Xfce launcher editor.
 - Browse network locations, SMB servers and DNS-SD services asynchronously on Linux.

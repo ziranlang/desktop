@@ -484,6 +484,15 @@ zx_value desktop_request(zx_value request) {
       if (!text(option, 64) || zxv_length(option) != 64) {
         return failure("invalid", "Inspect this launcher before running it");
       }
+      zx_value trust = zxv_get(request, zxv_string("trust"));
+      if (!zxv_equal(trust, zxv_undefined()) && !is_boolean(trust)) {
+        return failure("invalid", "Expected a trust flag");
+      }
+      if (zxv_equal(trust, zxv_boolean(1))) {
+        zx_value approved = zxv_array();
+        zxv_set(approved, zxv_number(0), option);
+        option = approved;
+      }
     }
   } else if (op >= DESKTOP_NETWORK_BROWSE) {
     if (op == DESKTOP_NETWORK_POLL) {
@@ -602,6 +611,11 @@ zx_value desktop_request(zx_value request) {
       double size = zxv_as_number(option);
       if (!(size >= 1 && size <= DESKTOP_MAX_SIZE && size == (int)size)) {
         return failure("invalid", "Invalid artwork size");
+      }
+    } else if (op == DESKTOP_CHOOSE) {
+      option = zxv_get(request, zxv_string("offerDefault"));
+      if (!zxv_equal(option, zxv_undefined()) && !is_boolean(option)) {
+        return failure("invalid", "Expected a default application flag");
       }
     } else if (op == DESKTOP_OPEN || op == DESKTOP_SET_DEFAULT) {
       option = zxv_get(request, zxv_string("handler"));
@@ -768,9 +782,12 @@ zx_value desktop_request(zx_value request) {
   if (op >= DESKTOP_INSPECT_LAUNCHER && op <= DESKTOP_EDIT_LAUNCHER) {
     zx_value name = zxv_get(reply, zxv_string("name"));
     zx_value icon = zxv_get(reply, zxv_string("icon"));
+    zx_value url = zxv_get(reply, zxv_string("url"));
     if (op == DESKTOP_INSPECT_LAUNCHER &&
         ((!zxv_equal(name, zxv_undefined()) && !text(name, 512)) ||
          (!zxv_equal(icon, zxv_undefined()) && !text(icon, 255)) ||
+         (!zxv_equal(url, zxv_undefined()) && !text(url, 16383)) ||
+         !is_boolean(zxv_get(reply, zxv_string("trusted"))) ||
          !text(zxv_get(reply, zxv_string("command")), 16383) ||
          !text(zxv_get(reply, zxv_string("version")), 64))) {
       return failure("protocol", "Invalid launcher details");
