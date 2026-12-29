@@ -7,7 +7,7 @@
 - Request desktop startup feedback when launching a graphical action.
 - Pause, resume and report bytes written while copying files and folders to, from or between mounted servers.
 - Preview text and images on mounted servers without saving local copies.
-- Resolve nested conflicts in mounted folder merges with Skip, Keep both or Replace.
+- Merge mounted folders during copies and moves and resolve nested conflicts with Skip, Keep both or Replace.
 - Report per-item Trash support and move mounted items to Trash only when the server permits it.
 - Choose a URI-capable application for documents on mounted servers.
 

@@ -531,8 +531,7 @@ zx_value desktop_request(zx_value request) {
       op == DESKTOP_REMOTE_MOVE) {
     zx_value name = zxv_get(request, zxv_string("name"));
     zx_value merge = zxv_get(request, zxv_string("merge"));
-    if (!zxv_equal(merge, zxv_undefined()) &&
-        (!is_boolean(merge) || op == DESKTOP_REMOTE_MOVE)) {
+    if (!zxv_equal(merge, zxv_undefined()) && !is_boolean(merge)) {
       return failure("invalid", "Expected a merge flag for a streaming transfer");
     }
     int merging = zxv_equal(merge, zxv_boolean(1));

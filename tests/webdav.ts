@@ -358,7 +358,8 @@ if (run({ op: "deleteRemote", uri: root }).ok) {
 // A merge waits inside the current recursion, without restarting earlier copies.
 function resolveChild(
   request: NetworkRequest,
-  action: "skip" | "keep" | "replace" | "cancel"
+  action: "skip" | "keep" | "replace" | "cancel",
+  name = "alternate.txt"
 ) {
   let state = desktopNetwork(request);
   let answered = 0;
@@ -396,7 +397,7 @@ function resolveChild(
     }
     state = desktopNetwork({
       op: "pollNetwork",
-      decision: { id, action, name: "alternate.txt" }
+      decision: { id, action, name }
     });
   }
   if (
@@ -485,6 +486,50 @@ if (
   !retained.locations.some((item) => item.name === "alternate.txt" && item.size === 11)
 ) {
   throw "Missing alternate file";
+}
+if (!run({ op: "createRemoteFolder", uri: root, name: "Inbound" }).ok) {
+  throw "Missing inbound folder";
+}
+const inbound = root + (root.endsWith("/") ? "" : "/") + "Inbound/";
+for (const name of ["file name.txt", "unrelated.txt"]) {
+  if (!run({ op: "copyRemote", uri: source, destination: inbound, name }).ok) {
+    throw "Missing inbound child";
+  }
+}
+const movingFolder: NetworkRequest = {
+  op: "moveRemote",
+  uri: inbound,
+  destination: root,
+  name: destination.name
+};
+const moveOffer = run(movingFolder);
+if (moveOffer.ok || !moveOffer.mergeable || moveOffer.error !== "exists") {
+  throw "Missing move merge offer";
+}
+const mergingMove: NetworkRequest = { ...movingFolder, merge: true, interactive: true };
+resolveChild(mergingMove, "skip");
+const preserved = run({ op: "browseMounted", uri: inbound });
+if (
+  !preserved.ok ||
+  preserved.locations.length !== 1 ||
+  preserved.locations[0].name !== "file name.txt"
+) {
+  throw "Skipped source lost or unrelated child retained";
+}
+resolveChild(mergingMove, "keep", "received.txt");
+const mergedMove = run({ op: "browseMounted", uri: destination.uri });
+if (
+  !mergedMove.ok ||
+  mergedMove.locations.length !== 6 ||
+  !mergedMove.locations.some(
+    (item) => item.name === "received.txt" && item.size === 11
+  ) ||
+  !mergedMove.locations.some(
+    (item) => item.name === "unrelated.txt" && item.size === 11
+  ) ||
+  run({ op: "browseMounted", uri: inbound }).ok
+) {
+  throw "Incomplete merged move";
 }
 const remove = run({ op: "deleteRemote", uri: destination.uri });
 if (!remove.ok) {

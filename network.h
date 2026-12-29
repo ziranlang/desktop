@@ -807,8 +807,8 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
   g_autoptr(GFile) target = g_file_get_child(directory, name);
   if (!remote_available(target, cancel, error)) {
     job->conflict = g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_EXISTS);
-    job->mergeable = job->conflict && job->op == DESKTOP_REMOTE_COPY &&
-                     !g_file_equal(target, file) && !g_file_has_prefix(file, target) &&
+    job->mergeable = job->conflict && !g_file_equal(target, file) &&
+                     !g_file_has_prefix(file, target) &&
                      server_folder(target, cancel) && server_folder(file, cancel);
     job->replaceable = job->conflict && !g_file_equal(target, file) &&
                        regular_file(file, cancel) && regular_file(target, cancel);
@@ -818,12 +818,13 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
     job->conflict = FALSE;
     g_clear_error(error);
   }
-  if (job->op == DESKTOP_REMOTE_MOVE) {
+  const gboolean moving = job->op == DESKTOP_REMOTE_MOVE;
+  if (moving && !(job->merge && job->mergeable)) {
     publish_file(job, file, target, 0, NULL, cancel, error);
   } else {
     remote_tree(job, file, target, 0, cancel, error);
-    if (!*error && job->verify) {
-      verify_transfer(job, file, target, FALSE, 0, cancel, error);
+    if (!*error && (moving || job->verify)) {
+      verify_transfer(job, file, target, moving, 0, cancel, error);
     }
   }
 }
@@ -1219,7 +1220,8 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
          (option.heap->items[2].type == ZX_NUMBER &&
           option.heap->items[2].number == 3)) &&
         (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD || op == DESKTOP_REMOTE_COPY ||
-         op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER)) {
+         op == DESKTOP_REMOTE_MOVE || op == DESKTOP_MOVE_TO_LOCAL ||
+         op == DESKTOP_MOVE_TO_SERVER)) {
       job->merge = TRUE;
       job->interactive = option.heap->items[2].type == ZX_NUMBER;
     }
@@ -1331,7 +1333,8 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       if (option.type != ZX_BOOLEAN ||
           (job->op != DESKTOP_DOWNLOAD && job->op != DESKTOP_UPLOAD &&
            job->op != DESKTOP_REMOTE_COPY && job->op != DESKTOP_MOVE_TO_LOCAL &&
-           job->op != DESKTOP_MOVE_TO_SERVER)) {
+           job->op != DESKTOP_MOVE_TO_SERVER &&
+           !(job->op == DESKTOP_REMOTE_MOVE && job->merge))) {
         return status(r, "invalid", "Select a streaming transfer to pause or resume");
       }
       pause_transfer(job, option.number != 0);
