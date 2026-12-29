@@ -66,6 +66,8 @@ export type NetworkLocation = {
   uri: string;
   browse: boolean;
   file?: boolean;
+  link?: boolean;
+  linkTarget?: string;
   canTrash?: boolean;
   size?: number;
   modified?: number;

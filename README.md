@@ -178,7 +178,7 @@ On a full Linux root, `inspectLauncher` returns the GIO command and a content ve
 With full desktop access, use `desktopNetwork({op: "browseMounted", uri})`
 for an already mounted GVfs server. A directory has `browse` set. A regular
 file has `file` and its byte `size`. Both expose `modified`, `accessed`, `created` and `changed` in Unix seconds when available. Set `pageSize` from 1 to 16,384 to stream a directory. Collect `locations` from every response, including pending responses, and call `pollNetwork` until `pending` is false. Without `pageSize` the provider lists up to 16,384 items
-and reports an error for larger folders. It skips symbolic links.
+and reports an error for larger folders. A symbolic link has `link` and, when provided, `linkTarget`. It is neither browsable nor a regular file. Deleting it removes the link itself. Copies reject links.
 `desktopHandlers` and `chooseHandler` accept server URIs with a full namespace root. Suggestions use the filename without contacting the server. `desktopNetwork({op: "openRemote", uri, handler})` checks the actual document and opens it with the selected URI-capable desktop application. Omit `handler` for the default application. It skips links and desktop launchers and never downloads a local copy itself.
 
 `previewText` reads a mounted regular file up to 64 KiB into `text` when it is UTF-8. `previewImage` reads up to 32 MiB and returns an `image` handle scaled to 512 pixels, plus `sourceWidth` and `sourceHeight`. Both take `uri` and use the network poll and cancellation API. Release the image like other desktop artwork.

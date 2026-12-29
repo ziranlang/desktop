@@ -473,6 +473,11 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
   }
 }
 
+static gboolean mounted_link(GFileInfo *info) {
+  return g_file_info_get_file_type(info) == G_FILE_TYPE_SYMBOLIC_LINK ||
+         g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK);
+}
+
 /* A NULL destination means explicit permanent removal. Walk only actual
  * directory children, and never follow a link while recursing. */
 static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned depth,
@@ -488,10 +493,14 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
   }
   GFileType type =
       g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_STANDARD_TYPE);
-  if (g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
+  if (!target && mounted_link(info)) {
+    g_file_delete(source, cancel, error);
+    return;
+  }
+  if (mounted_link(info) ||
       (type != G_FILE_TYPE_DIRECTORY && type != G_FILE_TYPE_REGULAR)) {
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                        "Cannot transfer or delete links or special files");
+                        "Cannot copy links or process special files");
     return;
   }
   if (type == G_FILE_TYPE_DIRECTORY) {
@@ -889,7 +898,8 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
   }
   const char *attributes =
       "standard::name,standard::display-name,standard::target-uri,"
-      "standard::type,standard::size,standard::is-symlink,time::"
+      "standard::type,standard::size,standard::is-symlink,standard::symlink-target,"
+      "time::"
       "modified,time::created,time::access,time::changed,access::can-trash";
   g_autoptr(GFileEnumerator) children = g_steal_pointer(&job->cursor);
   if (!children) {
@@ -930,8 +940,7 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
       if (remote) {
         GFileType type =
             g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_STANDARD_TYPE);
-        if (g_file_info_get_attribute_boolean(info,
-                                              G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
+        if (!mounted_link(info) &&
             (type != G_FILE_TYPE_REGULAR && type != G_FILE_TYPE_DIRECTORY)) {
           continue;
         }
@@ -1187,10 +1196,18 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       put(r, item, "uri", zx_utf8(r, uri));
       GFileType type =
           g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_STANDARD_TYPE);
+      gboolean link = finished->op == DESKTOP_MOUNTED_BROWSE && mounted_link(info);
       put(r, item, "browse",
-          zx_boolean(type == G_FILE_TYPE_DIRECTORY ||
-                     network_kind(uri) == NETWORK_FOLDER));
-      if (type == G_FILE_TYPE_REGULAR) {
+          zx_boolean(!link && (type == G_FILE_TYPE_DIRECTORY ||
+                               network_kind(uri) == NETWORK_FOLDER)));
+      if (link) {
+        put(r, item, "link", zx_boolean(TRUE));
+        const char *target = g_file_info_get_symlink_target(info);
+        if (target && *target && strlen(target) <= 8192 &&
+            g_utf8_validate(target, -1, NULL)) {
+          put(r, item, "linkTarget", zx_utf8(r, target));
+        }
+      } else if (type == G_FILE_TYPE_REGULAR) {
         put(r, item, "file", zx_boolean(TRUE));
         put(r, item, "size",
             zx_number((double)g_file_info_get_attribute_uint64(

@@ -83,7 +83,22 @@ int main(void) {
   struct stat link_info;
   g_assert_cmpint(fstatat(downloads, "link", &link_info, AT_SYMLINK_NOFOLLOW), ==, 0);
   g_assert_true(S_ISLNK(link_info.st_mode));
-  g_assert_cmpint(unlinkat(downloads, "link", 0), ==, 0);
+  g_autoptr(GFile) shortcut =
+      g_file_new_build_filename(g_get_home_dir(), "Downloads", "link", NULL);
+  g_autoptr(GFileInfo) metadata = g_file_query_info(
+      shortcut, "standard::*", G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, &error);
+  g_assert_no_error(error);
+  g_assert_true(mounted_link(metadata));
+  g_assert_cmpstr(g_file_info_get_symlink_target(metadata), ==, "file name.txt");
+  remote_tree(&progress, shortcut, copy, 0, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+  g_clear_error(&error);
+  remote_tree(&progress, shortcut, NULL, 0, cancel, &error);
+  g_assert_no_error(error);
+  g_assert_cmpint(fstatat(downloads, "link", &link_info, AT_SYMLINK_NOFOLLOW), ==, -1);
+  g_assert_cmpint(errno, ==, ENOENT);
+  g_assert_cmpint(fstatat(downloads, "file name.txt", &link_info, AT_SYMLINK_NOFOLLOW),
+                  ==, 0);
   close(downloads);
   download_item(&progress, docs, home, 0, NULL, cancel, &error);
   g_assert_no_error(error);

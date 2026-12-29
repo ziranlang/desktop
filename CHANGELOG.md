@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show symbolic links on mounted servers and remove links without following them.
 - Request desktop startup feedback when launching a graphical action.
 - Pause, resume and report bytes written while copying files and folders to, from or between mounted servers.
 - Preview text and images on mounted servers without saving local copies.
