@@ -104,6 +104,7 @@ Each runtime supports one device operation at a time. While `pending` is true,
 call `pollDevice` once per frame, including after `cancelDevice`. Completion
 returns a local path or, for connections without FUSE, a mounted `uri`. A device with
 an empty path can still be unmounted if `canUnmount` is set.
+Device listings retain the supported server URI even when GVfs also provides a local FUSE path. Use the URI to distinguish remote storage when scheduling transfers.
 
 `desktopRequest({op: "action", path: "/tmp", argv: ["ls", "-l"]})` launches a
 user-configured command in an existing directory. Supply 1–512 separate words,

@@ -2,6 +2,7 @@ import { env } from "../../process/command";
 import { sleep } from "../../process/process";
 import {
   desktopDevice,
+  desktopDevices,
   desktopNetwork,
   desktopHandlers,
   desktopRequest
@@ -17,6 +18,24 @@ while (connected.ok && connected.pending) {
 }
 if (!connected.ok || (!connected.uri && !connected.path)) {
   throw JSON.stringify(connected);
+}
+
+const serverRoot = connected.uri || uri;
+let foundServer = false;
+for (let i = 0; i < 100 && !foundServer; i++) {
+  const listing = desktopDevices({ op: "devices" });
+  if (!listing.ok) {
+    throw listing.message;
+  }
+  foundServer = listing.devices.some(
+    (device) => device.mounted && device.uri === serverRoot
+  );
+  if (!foundServer) {
+    sleep(10);
+  }
+}
+if (!foundServer) {
+  throw "Server missing from device inventory";
 }
 
 function run(request: NetworkRequest) {

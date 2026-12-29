@@ -879,7 +879,7 @@ static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
         put(r, item, "id", zx_number(id));
         put(r, item, "name", zx_utf8(r, name));
         put(r, item, "path", path ? fs_display(r, path) : zx_utf8(r, ""));
-        if (mount && !path) {
+        if (mount) {
           g_autoptr(GFile) root = g_mount_get_root(mount);
           g_autofree char *uri = mount_uri(root);
           if (uri) {
