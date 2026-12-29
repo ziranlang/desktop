@@ -91,6 +91,9 @@ const copy = run({ verify: true, op: "download", uri: source, directory });
 if (!copy.ok) {
   throw copy.message;
 }
+if (copy.transferred !== 11) {
+  throw "Incorrect copy byte count";
+}
 const conflict = run({ op: "download", uri: source, directory });
 if (conflict.ok || conflict.error !== "exists") {
   throw "Expected a download conflict";
@@ -125,6 +128,9 @@ const local = directory + "/file name.txt";
 const put = run({ verify: true, op: "upload", uri: root, source: local });
 if (!put.ok) {
   throw put.message;
+}
+if (put.transferred !== 11) {
+  throw "Incorrect put byte count";
 }
 if (run({ op: "upload", uri: root, source: local }).ok) {
   throw "Upload replaced file";
@@ -185,6 +191,9 @@ const duplicate = run({
 });
 if (!duplicate.ok) {
   throw duplicate.message;
+}
+if (duplicate.transferred !== 11) {
+  throw "Incorrect duplicate byte count";
 }
 if (
   run({

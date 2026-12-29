@@ -103,6 +103,7 @@ typedef struct {
   char *name;
   char *local;
   char *target_name;
+  guint64 transferred;
   gboolean conflict;
   char *excerpt;
   GdkPixbuf *preview;
@@ -112,6 +113,23 @@ typedef struct {
   GFileEnumerator *cursor;
   int fd;
 } NetworkJob;
+
+/* The worker owns the streams. Pollers read only the count, without holding
+ * a lock over any I/O. A recursive transfer shares its top-level counter. */
+G_LOCK_DEFINE_STATIC(network_progress);
+
+static void record_bytes(NetworkJob *job, gsize count) {
+  G_LOCK(network_progress);
+  job->transferred += count;
+  G_UNLOCK(network_progress);
+}
+
+static guint64 transferred_bytes(NetworkJob *job) {
+  G_LOCK(network_progress);
+  guint64 bytes = job->transferred;
+  G_UNLOCK(network_progress);
+  return bytes;
+}
 
 static void free_network_job(gpointer data) {
   NetworkJob *job = data;
@@ -130,7 +148,7 @@ static void free_network_job(gpointer data) {
 
 /* Keep the receiving directory open while the remote read is pending. Only
  * publish a complete file and never replace an existing destination. */
-static void download_item(GFile *file, int folder, unsigned depth,
+static void download_item(NetworkJob *job, GFile *file, int folder, unsigned depth,
                           const char *target_name, GCancellable *cancel,
                           GError **error) {
   g_autofree char *name =
@@ -191,7 +209,7 @@ static void download_item(GFile *file, int folder, unsigned depth,
                             "Invalid server child location");
         break;
       }
-      download_item(child, target, depth + 1, NULL, cancel, error);
+      download_item(job, child, target, depth + 1, NULL, cancel, error);
     }
     close(target);
     if (*error && !depth) {
@@ -228,6 +246,7 @@ static void download_item(GFile *file, int folder, unsigned depth,
         issue = n < 0 ? errno : EIO;
         break;
       }
+      record_bytes(job, n);
       at += n;
     }
   }
@@ -256,8 +275,8 @@ static void download_item(GFile *file, int folder, unsigned depth,
 
 /* Publish each file independently. A failed directory transfer leaves completed
  * children intact and never merges into a pre-existing directory. */
-static void upload_item(int fd, GFile *directory, GFile *target, unsigned depth,
-                        GCancellable *cancel, GError **error) {
+static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target,
+                        unsigned depth, GCancellable *cancel, GError **error) {
   struct stat st;
   if (fstat(fd, &st)) {
     int issue = errno;
@@ -315,7 +334,7 @@ static void upload_item(int fd, GFile *directory, GFile *target, unsigned depth,
         break;
       }
       g_autoptr(GFile) destination = g_file_get_child(target, name);
-      upload_item(child, target, destination, depth + 1, cancel, error);
+      upload_item(job, child, target, destination, depth + 1, cancel, error);
       close(child);
     }
     closedir(children);
@@ -354,6 +373,7 @@ static void upload_item(int fd, GFile *directory, GFile *target, unsigned depth,
                                    error)) {
       break;
     }
+    record_bytes(job, count);
   }
   g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
   if (*error || !g_file_move(stage, target, flags, cancel, NULL, NULL, error)) {
@@ -363,7 +383,7 @@ static void upload_item(int fd, GFile *directory, GFile *target, unsigned depth,
 
 /* A NULL destination means explicit permanent removal. Walk only actual
  * directory children, and never follow a link while recursing. */
-static void remote_tree(GFile *source, GFile *target, unsigned depth,
+static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned depth,
                         GCancellable *cancel, GError **error) {
   g_autoptr(GFileInfo) info =
       g_file_query_info(source, "standard::type,standard::size,standard::is-symlink",
@@ -405,7 +425,7 @@ static void remote_tree(GFile *source, GFile *target, unsigned depth,
         return;
       }
       g_autoptr(GFile) to = target ? g_file_get_child(target, name) : NULL;
-      remote_tree(child, to, depth + 1, cancel, error);
+      remote_tree(job, child, to, depth + 1, cancel, error);
     }
     if (*error || !g_file_enumerator_close(children, cancel, error)) {
       return;
@@ -424,10 +444,19 @@ static void remote_tree(GFile *source, GFile *target, unsigned depth,
     if (!out) {
       return;
     }
-    if (g_output_stream_splice(G_OUTPUT_STREAM(out), G_INPUT_STREAM(input),
-                               G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE |
-                                   G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET,
-                               cancel, error) < 0 ||
+    g_autofree char *buffer = g_malloc(65536);
+    while (!g_cancellable_set_error_if_cancelled(cancel, error)) {
+      gssize count =
+          g_input_stream_read(G_INPUT_STREAM(input), buffer, 65536, cancel, error);
+      if (count <= 0 || !g_output_stream_write_all(G_OUTPUT_STREAM(out), buffer, count,
+                                                   NULL, cancel, error)) {
+        break;
+      }
+      record_bytes(job, count);
+    }
+    g_input_stream_close(G_INPUT_STREAM(input), cancel, *error ? NULL : error);
+    g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
+    if (*error ||
         !g_file_move(stage, target,
                      G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS,
                      cancel, NULL, NULL, error)) {
@@ -479,7 +508,7 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
     return;
   }
   if (job->op == DESKTOP_REMOTE_DELETE) {
-    remote_tree(file, NULL, 0, cancel, error);
+    remote_tree(job, file, NULL, 0, cancel, error);
     return;
   }
   g_autoptr(GFile) directory = g_file_new_for_uri(job->name);
@@ -510,7 +539,7 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
                 G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS,
                 cancel, NULL, NULL, error);
   } else {
-    remote_tree(file, target, 0, cancel, error);
+    remote_tree(job, file, target, 0, cancel, error);
     if (!*error && job->verify) {
       verify_transfer(file, target, FALSE, 0, cancel, error);
     }
@@ -668,7 +697,7 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
                           "Destination already exists");
       return;
     }
-    download_item(file, job->fd, 0, name, cancel, error);
+    download_item(job, file, job->fd, 0, name, cancel, error);
     if (!*error && (job->verify || job->op == DESKTOP_MOVE_TO_LOCAL) &&
         same_local_item(job, error)) {
       g_autoptr(GFile) destination = g_file_new_build_filename(job->local, name, NULL);
@@ -715,7 +744,7 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     g_file_move(file, target, flags, cancel, NULL, NULL, error);
     return;
   }
-  upload_item(job->fd, directory, target, 0, cancel, error);
+  upload_item(job, job->fd, directory, target, 0, cancel, error);
   if (!*error && (job->verify || job->op == DESKTOP_MOVE_TO_SERVER)) {
     if (!same_local_item(job, error)) {
       return;
@@ -972,6 +1001,10 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
   put(r, reply, "locations", locations);
   gboolean done = g_task_get_completed(desktop->network);
   put(r, reply, "pending", zx_boolean(!done));
+  guint64 bytes = transferred_bytes(g_task_get_task_data(desktop->network));
+  if (bytes) {
+    put(r, reply, "transferred", zx_number((double)bytes));
+  }
   if (done) {
     GError *error = NULL;
     g_autoptr(GPtrArray) items = g_task_propagate_pointer(desktop->network, &error);

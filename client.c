@@ -579,6 +579,11 @@ zx_value desktop_request(zx_value request) {
       return failure("protocol", "Invalid file manager response");
     }
   } else if (op >= DESKTOP_NETWORK_BROWSE && op != DESKTOP_THEME_ICON) {
+    zx_value bytes = zxv_get(reply, zxv_string("transferred"));
+    if (!zxv_equal(bytes, zxv_undefined()) &&
+        (!zxv_is_number(bytes) || !(zxv_as_number(bytes) >= 0))) {
+      return failure("protocol", "Invalid network progress");
+    }
     zx_value items = zxv_get(reply, zxv_string("locations"));
     if (!is_boolean(zxv_get(reply, zxv_string("pending"))) || !zxv_is_array(items) ||
         zxv_length(items) > 16384) {

@@ -108,6 +108,7 @@ export type NetworkState = {
   ok: true;
   pending: boolean;
   locations: NetworkLocation[];
+  transferred?: number;
   text?: string;
   image?: ImageHandle;
   sourceWidth?: number;
