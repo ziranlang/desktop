@@ -197,6 +197,8 @@ Mounted items may include Unix `mode` (the low 12 bits), `uid` and `gid`. The Li
 
 New files, folders, links, uploads and same-server copies can return `changes` with a `digest` of the names, types, link text and file bytes actually written. To undo a creation use `removeCreatedRemote` with its `uri`, `revision` as `expected`, and `digest`. It checks the complete tree before removal, rechecks each entry and checks for empty directories before deleting them. Renames and native moves return a destination revision for the inverse rename or move to an unused name. Do not infer an inverse from a listing or issue a recursive delete for undo. Existing-target replacements and merges have no receipt. These GIO checks cannot provide transactional isolation from simultaneous writes.
 
+`download` and `moveToLocal` return the resulting `local` path and a `digest` covering the parent and entry identities, names, metadata and bytes written. `removeDownload` takes the original server `uri`, the returned path as `source` and `digest`. It checks the complete local tree before unlinking anything, without contacting the server. Use the original revision for a new download. To reverse a move, send its digest on the opposite move to an unused destination. Use the `moveToServer` receipt’s `uri` and `revision` as the source and `expected` for `moveToLocal`. Both directions check the source tree before transferring and again before the ordinary byte comparison and source removal. An interrupted move can leave copies on both sides.
+
 From the Projects root, run the SFTP test with OpenSSH, GVfs, iproute2, util-linux, a private D-Bus session and unprivileged network namespaces available. The fixture creates temporary identities and a loopback-only SFTP server.
 
 ```sh

@@ -6,6 +6,6 @@
   "description": "Inspect desktop files, applications, artwork, volumes and session activity.",
   "entries": {"desktop": {"source": "desktop.ts", "kind": "library"}},
   "dependencies": {"ziran/namespace": "b71740eb9e22fdd7d1fd34acf4fb853f2f811c38"},
-  "hosts": {"service": "service.json", "link_service": true, "include": ["commands.h", "extensions.h", "network.h", "network-history.h", "move.h", "window-group.h", "file-manager.h", "launcher.h"]},
+  "hosts": {"service": "service.json", "link_service": true, "include": ["commands.h", "extensions.h", "network.h", "network-history.h", "download-history.h", "move.h", "window-group.h", "file-manager.h", "launcher.h"]},
   "assets": ["LICENSE"]
 }

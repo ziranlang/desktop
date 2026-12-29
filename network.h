@@ -129,7 +129,7 @@ typedef struct {
   gboolean direct;
   guint page_size;
   GFileEnumerator *cursor;
-  int fd;
+  int fd, history_parent;
 } NetworkJob;
 
 /* The worker owns the streams. Pollers read only the count, without holding
@@ -173,6 +173,9 @@ static void free_network_job(gpointer data) {
   NetworkJob *job = data;
   if (job->fd >= 0) {
     close(job->fd);
+  }
+  if (job->history_parent >= 0) {
+    close(job->history_parent);
   }
   g_clear_object(&job->output);
   g_clear_pointer(&job->changes, g_ptr_array_unref);
@@ -238,13 +241,16 @@ static gboolean selected_revision(NetworkJob *job, GFileInfo *info, GError **err
 
 static GFileInfo *transfer_info(NetworkJob *job, GFile *file, unsigned depth,
                                 GCancellable *cancel, GError **error) {
-  gboolean check = !depth && job->expected;
+  gboolean check = !depth && (job->expected || job->op == DESKTOP_DOWNLOAD);
   GFileInfo *info =
       g_file_query_info(file,
                         check ? REVISION_INFO
                               : "standard::type,standard::size,standard::is-symlink,"
                                 "standard::symlink-target",
                         G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+  if (info && check && !job->expected) {
+    job->expected = server_revision(job->uri, info);
+  }
   if (info && check && !selected_revision(job, info, error)) {
     g_clear_object(&info);
   }
@@ -319,6 +325,11 @@ static gboolean answer_child(NetworkJob *job, double id, const char *answer) {
 
 /* Keep the receiving directory open while the remote read is pending. Always
  * stage replacements and require explicit consent before publishing them. */
+static gboolean mounted_link(GFileInfo *info);
+static gboolean supports_permissions(GFile *file, GCancellable *cancel);
+#include "network-history.h"
+#include "download-history.h"
+
 static void download_item(NetworkJob *job, GFile *file, int folder, unsigned depth,
                           const char *target_name, GCancellable *cancel,
                           GError **error) {
@@ -427,6 +438,10 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
       }
       download_item(job, child, target, depth + 1, NULL, cancel, error);
     }
+    struct stat opened;
+    if (!*error && job->manifest) {
+      record_download(job, folder, name, fstat(target, &opened) ? NULL : &opened, "");
+    }
     close(target);
     if (*error && !depth) {
       g_prefix_error(error, "Incomplete download of %s: ", name);
@@ -448,12 +463,16 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
     return;
   }
   int issue = 0;
+  g_autoptr(GChecksum) sum = job->manifest ? g_checksum_new(G_CHECKSUM_SHA256) : NULL;
   g_autofree char *buffer = g_malloc(65536);
   while (!issue && transfer_ready_for_io(job, cancel, error)) {
     gssize count =
         g_input_stream_read(G_INPUT_STREAM(in), buffer, 65536, cancel, error);
     if (count <= 0) {
       break;
+    }
+    if (sum) {
+      g_checksum_update(sum, (const guchar *)buffer, count);
     }
     for (gssize at = 0; at < count;) {
       ssize_t n = write(fd, buffer + at, count - at);
@@ -498,6 +517,9 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
   }
   if (ours) {
     unlinkat(folder, stage, 0);
+  }
+  if (!issue && !*error && sum) {
+    record_download(job, folder, name, &opened, g_checksum_get_string(sum));
   }
   if (issue && !*error) {
     g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
@@ -642,9 +664,6 @@ static void finish_output(NetworkJob *job, GFileOutputStream *out, GFile *stage,
     g_prefix_error(error, "An incomplete destination may remain. ");
   }
 }
-
-static gboolean supports_permissions(GFile *file, GCancellable *cancel);
-#include "network-history.h"
 
 /* Existing directories require explicit consent. Never reuse a link or
  * overwrite a file, including when a child changes type mid-transfer. */
@@ -1289,8 +1308,14 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     return;
   }
   if (job->op == DESKTOP_DOWNLOAD || job->op == DESKTOP_MOVE_TO_LOCAL) {
+    g_autoptr(GFile) root = g_mount_get_root(mount);
     if (job->op == DESKTOP_MOVE_TO_LOCAL) {
-      g_autoptr(GFile) root = g_mount_get_root(mount);
+      if (job->digest) {
+        check_server_contents(job, file, root, cancel, error);
+        if (*error) {
+          return;
+        }
+      }
       if (!g_file_has_prefix(file, root)) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                             "Select an item below the mount root");
@@ -1313,11 +1338,17 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
       }
     }
     download_item(job, file, job->fd, 0, name, cancel, error);
+    if (!*error && job->digest) {
+      check_server_contents(job, file, root, cancel, error);
+    }
     if (!*error && (job->verify || job->op == DESKTOP_MOVE_TO_LOCAL) &&
         same_local_item(job, error)) {
       g_autoptr(GFile) destination = g_file_new_build_filename(job->local, name, NULL);
       verify_transfer(job, file, destination, job->op == DESKTOP_MOVE_TO_LOCAL, 0,
                       cancel, error);
+    }
+    if (!*error) {
+      download_receipt(job, name);
     }
     return;
   }
@@ -1342,7 +1373,13 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
   if (!real_parents(target, root, cancel, error)) {
     return;
   }
-  if (!job->merge && !job->replace && job->op != DESKTOP_MOVE_TO_SERVER) {
+  if (job->op == DESKTOP_MOVE_TO_SERVER && job->digest) {
+    check_download(job, cancel, error);
+    if (*error || !same_local_item(job, error)) {
+      return;
+    }
+  }
+  if (!job->merge && !job->replace) {
     job->output = g_object_ref(target);
   }
   if (job->op == DESKTOP_REMOTE_MKDIR) {
@@ -1386,6 +1423,9 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     return;
   }
   upload_item(job, job->fd, directory, target, 0, cancel, error);
+  if (!*error && job->digest) {
+    check_download(job, cancel, error);
+  }
   if (!*error && (job->verify || job->op == DESKTOP_MOVE_TO_SERVER)) {
     if (!same_local_item(job, error)) {
       return;
@@ -1403,6 +1443,15 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
   const char *uri = job->uri;
   g_autoptr(GFile) file = g_file_new_for_uri(uri);
   GError *error = NULL;
+  if (job->op == DESKTOP_REMOVE_DOWNLOAD) {
+    check_download(job, cancel, &error);
+    if (error) {
+      g_task_return_error(task, error);
+    } else {
+      g_task_return_pointer(task, g_ptr_array_new(), (GDestroyNotify)g_ptr_array_unref);
+    }
+    return;
+  }
   gboolean remote = network_kind(uri) == NETWORK_SERVER;
   if (remote && !job->cursor) {
     g_autoptr(GMount) mount = g_file_find_enclosing_mount(file, cancel, &error);
@@ -1424,9 +1473,11 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
     }
     if (job->op != DESKTOP_MOUNTED_BROWSE) {
       if (!job->merge && !job->replace &&
-          (job->op == DESKTOP_REMOTE_COPY || job->op == DESKTOP_UPLOAD ||
-           job->op == DESKTOP_REMOTE_MKDIR || job->op == DESKTOP_REMOTE_CREATE ||
-           job->op == DESKTOP_REMOTE_LINK || job->op == DESKTOP_REMOTE_UNCREATE)) {
+          (job->op == DESKTOP_DOWNLOAD || job->op == DESKTOP_MOVE_TO_LOCAL ||
+           job->op == DESKTOP_MOVE_TO_SERVER || job->op == DESKTOP_REMOTE_COPY ||
+           job->op == DESKTOP_UPLOAD || job->op == DESKTOP_REMOTE_MKDIR ||
+           job->op == DESKTOP_REMOTE_CREATE || job->op == DESKTOP_REMOTE_LINK ||
+           job->op == DESKTOP_REMOTE_UNCREATE)) {
         job->manifest = g_ptr_array_new_with_free_func(g_free);
       }
       change_remote(job, file, mount, cancel, &error);
@@ -1596,7 +1647,7 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     NetworkJob *job = g_new0(NetworkJob, 1);
     job->uri = uri;
     job->expected = g_steal_pointer(&expected);
-    job->fd = -1;
+    job->fd = job->history_parent = -1;
     if (op == DESKTOP_VERIFY_UPLOAD || op == DESKTOP_VERIFY_DOWNLOAD ||
         op == DESKTOP_VERIFY_REMOTE_COPY) {
       job->verify = TRUE;
@@ -1605,6 +1656,20 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
                                            : DESKTOP_REMOTE_COPY;
     }
     job->op = op;
+    if (op == DESKTOP_REMOVE_DOWNLOAD ||
+        ((op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER) &&
+         option.type == ZX_ARRAY && option.heap->length == 3 &&
+         option.heap->items[2].type == ZX_NUMBER &&
+         option.heap->items[2].number == 4)) {
+      if (option.type != ZX_ARRAY || option.heap->length != 3 ||
+          !(job->digest = checked_text(r, option.heap->items[1], 64)) ||
+          strlen(job->digest) != 64 || strspn(job->digest, "0123456789abcdef") != 64 ||
+          (op == DESKTOP_MOVE_TO_LOCAL && !job->expected)) {
+        free_network_job(job);
+        return status(r, "invalid", "Invalid transfer receipt");
+      }
+      option = option.heap->items[0];
+    }
     if (option.type == ZX_ARRAY && option.heap->length == 2 &&
         option.heap->items[1].type == ZX_BOOLEAN && option.heap->items[1].number &&
         (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD || op == DESKTOP_REMOTE_COPY ||
@@ -1626,6 +1691,10 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     if (option.type == ZX_ARRAY && option.heap->length == 3 &&
         option.heap->items[2].type == ZX_NUMBER && option.heap->items[2].number == 2) {
       job->replace = TRUE;
+    }
+    if (job->digest && (job->merge || job->replace)) {
+      free_network_job(job);
+      return status(r, "invalid", "Undo requires an unused destination");
     }
     if (option.type == ZX_ARRAY &&
         (option.heap->length == 2 || job->merge || job->replace) &&
@@ -1715,24 +1784,29 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
         return status(r, "invalid", "Select a mounted destination");
       }
     } else if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD ||
-               op == DESKTOP_MOVE_TO_SERVER || op == DESKTOP_MOVE_TO_LOCAL) {
+               op == DESKTOP_MOVE_TO_SERVER || op == DESKTOP_MOVE_TO_LOCAL ||
+               op == DESKTOP_REMOVE_DOWNLOAD) {
       char path[ZX_FS_PATH_CAPACITY];
       int issue = fs_decode(r, option, path);
       if (!issue) {
-        if (job->verify || op == DESKTOP_MOVE_TO_LOCAL ||
-            op == DESKTOP_MOVE_TO_SERVER) {
-          job->local = g_strdup(path);
-        }
+        job->local = g_strdup(path);
         job->fd = fs_open_rooted(desktop->root, path);
         struct stat st;
         if (job->fd < 0 || fstat(job->fd, &st)) {
           issue = errno;
-        } else if (op == DESKTOP_UPLOAD || op == DESKTOP_MOVE_TO_SERVER) {
+        } else if (op == DESKTOP_UPLOAD || op == DESKTOP_MOVE_TO_SERVER ||
+                   op == DESKTOP_REMOVE_DOWNLOAD) {
           job->name = g_path_get_basename(path);
           if (!strcmp(path, "/") || !strcmp(job->name, "/") ||
               !strcmp(job->name, ".") || !strcmp(job->name, "..") ||
               !g_utf8_validate(job->name, -1, NULL)) {
             issue = EINVAL;
+          } else if (job->digest) {
+            g_autofree char *directory = g_path_get_dirname(path);
+            job->history_parent = fs_open_rooted(desktop->root, directory);
+            if (job->history_parent < 0) {
+              issue = errno;
+            }
           }
         } else if (!S_ISDIR(st.st_mode)) {
           issue = ENOTDIR;
@@ -1820,7 +1894,7 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     NetworkJob *finished = g_task_get_task_data(previous);
     if (items && finished->cursor) {
       NetworkJob *next = g_new0(NetworkJob, 1);
-      next->fd = -1;
+      next->fd = next->history_parent = -1;
       next->op = finished->op;
       next->uri = g_steal_pointer(&finished->uri);
       next->page_size = finished->page_size;

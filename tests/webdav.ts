@@ -206,6 +206,32 @@ if (!copy.ok) {
 if (copy.transferred !== 11) {
   throw "Incorrect copy byte count";
 }
+const downloaded = copy.changes?.[0];
+if (
+  !downloaded?.digest ||
+  !downloaded.local ||
+  downloaded.local !== directory + "/file name.txt" ||
+  downloaded.revision !== expected
+) {
+  throw JSON.stringify(copy);
+}
+const undoDownload: NetworkRequest = {
+  op: "removeDownload",
+  uri: source,
+  source: downloaded.local,
+  digest: downloaded.digest
+};
+if (
+  run({ ...undoDownload, digest: stale }).ok ||
+  !run(undoDownload).ok ||
+  run(undoDownload).ok
+) {
+  throw "Download undo did not require a matching, live receipt";
+}
+const redownload = run({ op: "download", uri: source, expected, directory });
+if (!redownload.ok || run(undoDownload).ok) {
+  throw "Stale receipt removed a new file";
+}
 const conflict = run({ op: "download", uri: source, directory });
 if (conflict.ok || !conflict.replaceable || conflict.error !== "exists") {
   throw "Expected a download conflict";
@@ -636,10 +662,49 @@ const afterDownload = run({ op: "browseMounted", uri: root });
 if (!afterDownload.ok || afterDownload.locations.length !== 1) {
   throw "Retained server folder";
 }
-const send = run({ op: "moveToServer", uri: root, source: directory + "/Documents" });
+const arrived = receive.changes?.[0];
+if (!arrived?.digest || !arrived.local || arrived.local !== directory + "/Documents") {
+  throw JSON.stringify(receive);
+}
+const moveBack: NetworkRequest = {
+  op: "moveToServer",
+  uri: root,
+  source: arrived.local,
+  digest: arrived.digest
+};
+if (run({ ...moveBack, digest: stale }).ok || run({ ...moveBack, merge: true }).ok) {
+  throw "Unchecked local move";
+}
+const send = run(moveBack);
 if (!send.ok) {
   throw send.message;
 }
+const sent = send.changes?.[0];
+if (!sent?.digest) {
+  throw JSON.stringify(send);
+}
+const moveAgain: NetworkRequest = {
+  op: "moveToLocal",
+  uri: sent.uri,
+  expected: sent.revision,
+  digest: sent.digest,
+  directory
+};
+if (
+  run({ ...moveAgain, digest: stale }).ok ||
+  run({ ...moveAgain, replace: true }).ok
+) {
+  throw "Unchecked server move";
+}
+const moved = run(moveAgain);
+if (!moved.ok || !moved.changes?.[0].digest) {
+  throw JSON.stringify(moved);
+}
+const returned = run({ ...moveBack, digest: moved.changes[0].digest });
+if (!returned.ok) {
+  throw JSON.stringify(returned);
+}
+console.log("Guarded download and local/server move round trips passed");
 const final = run({ op: "browseMounted", uri: root });
 if (!final.ok || final.locations.length !== 2) {
   throw JSON.stringify(final);

@@ -3,6 +3,7 @@
 typedef struct {
   char *uri;
   char *revision;
+  char *local;
   int previous_mode;
   char *digest;
 } NetworkChange;
@@ -11,6 +12,7 @@ static void free_change(gpointer data) {
   NetworkChange *item = data;
   g_free(item->uri);
   g_free(item->revision);
+  g_free(item->local);
   g_free(item->digest);
   g_free(item);
 }
@@ -73,6 +75,9 @@ static void publish_changes(ZxRuntime *r, ZxValue reply, NetworkJob *job) {
     ZxValue item = zx_object(r, NULL, NULL, 0);
     put(r, item, "uri", zx_utf8(r, change->uri));
     put(r, item, "revision", zx_utf8(r, change->revision));
+    if (change->local) {
+      put(r, item, "local", fs_display(r, change->local));
+    }
     if (change->previous_mode >= 0) {
       put(r, item, "previousMode", zx_number(change->previous_mode));
     }
@@ -163,7 +168,7 @@ static void collect_server_tree(NetworkJob *job, GFile *file, unsigned depth,
   if (!info || (!depth && !selected_revision(job, info, error))) {
     return;
   }
-  gboolean removing = job->op == DESKTOP_REMOTE_UNCREATE;
+  gboolean removing = job->digest != NULL;
   GFileType type = g_file_info_get_file_type(info);
   if (mounted_link(info)) {
     if (!removing) {
@@ -299,6 +304,24 @@ static void apply_server_mode(NetworkJob *job, GFile *file, GFileInfo *info,
     return;
   }
   record_server_change(job, file, result, previous & 0777);
+}
+
+static void check_server_contents(NetworkJob *job, GFile *file, GFile *root,
+                                  GCancellable *cancel, GError **error) {
+  if (!real_parents(file, root, cancel, error)) {
+    return;
+  }
+  g_autoptr(GPtrArray) plan = g_ptr_array_new_with_free_func(g_object_unref);
+  GPtrArray *outputs = job->manifest;
+  job->manifest = g_ptr_array_new_with_free_func(g_free);
+  collect_server_tree(job, file, 0, plan, cancel, error);
+  g_autofree char *digest = output_digest(job->manifest);
+  g_ptr_array_unref(job->manifest);
+  job->manifest = outputs;
+  if (!*error && strcmp(job->digest, digest)) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
+                        "The server contents changed. Source retained.");
+  }
 }
 
 static void apply_server_tree(NetworkJob *job, GFile *file, GFile *root,

@@ -4,6 +4,7 @@ import { desktop_request, desktop_capabilities, desktop_activity } from "./clien
 export type NetworkChange = {
   uri: string;
   revision: string;
+  local?: string;
   previousMode?: number;
   digest?: string;
 };
@@ -120,11 +121,13 @@ export type NetworkRequest =
       fileMode?: number;
       expected: string;
     }
+  | { op: "removeDownload"; uri: string; source: string; digest: string }
   | { op: "removeCreatedRemote"; uri: string; expected: string; digest: string }
   | { op: "renameRemote"; uri: string; name: string; expected?: string }
   | { op: "openRemote"; uri: string; handler?: string }
   | {
       op: "download" | "moveToLocal";
+      digest?: string;
       uri: string;
       expected?: string;
       directory: string;
@@ -137,6 +140,7 @@ export type NetworkRequest =
     }
   | {
       op: "upload" | "moveToServer";
+      digest?: string;
       uri: string;
       source: string;
       name?: string;

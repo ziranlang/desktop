@@ -199,6 +199,9 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("createRemoteFolder"))) {
     return DESKTOP_REMOTE_MKDIR;
   }
+  if (zxv_equal(op, zxv_string("removeDownload"))) {
+    return DESKTOP_REMOVE_DOWNLOAD;
+  }
   if (zxv_equal(op, zxv_string("removeCreatedRemote"))) {
     return DESKTOP_REMOTE_UNCREATE;
   }
@@ -375,6 +378,11 @@ zx_value desktop_request(zx_value request) {
         if (!(count >= 1 && count <= 16384 && count == (int)count)) {
           return failure("invalid", "Invalid network page size");
         }
+      }
+    } else if (op == DESKTOP_REMOVE_DOWNLOAD) {
+      option = zxv_get(request, zxv_string("source"));
+      if (!text(option, 16383) || zxv_char_code(option, 0) != '/') {
+        return failure("invalid", "Expected an absolute download path");
       }
     } else if (op == DESKTOP_REMOTE_UNCREATE) {
       option = zxv_get(request, zxv_string("digest"));
@@ -636,6 +644,21 @@ zx_value desktop_request(zx_value request) {
       option = wrapped;
     }
   }
+  if (op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER ||
+      op == DESKTOP_REMOVE_DOWNLOAD) {
+    zx_value digest = zxv_get(request, zxv_string("digest"));
+    if (op == DESKTOP_REMOVE_DOWNLOAD || !zxv_equal(digest, zxv_undefined())) {
+      if (!text(digest, 64) || zxv_length(digest) != 64) {
+        return failure("invalid", "Expected a transfer digest");
+      }
+      // Older providers reject this envelope before attempting a move.
+      zx_value guarded = zxv_array();
+      zxv_set(guarded, zxv_number(0), option);
+      zxv_set(guarded, zxv_number(1), digest);
+      zxv_set(guarded, zxv_number(2), zxv_number(4));
+      option = guarded;
+    }
+  }
   if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD || op == DESKTOP_REMOTE_COPY) {
     zx_value verify = zxv_get(request, zxv_string("verify"));
     if (!zxv_equal(verify, zxv_undefined()) && !is_boolean(verify)) {
@@ -677,9 +700,12 @@ zx_value desktop_request(zx_value request) {
         zx_value mode = zxv_get(item, zxv_string("previousMode"));
         zx_value revision = zxv_get(item, zxv_string("revision"));
         zx_value digest = zxv_get(item, zxv_string("digest"));
+        zx_value local = zxv_get(item, zxv_string("local"));
         double bits = zxv_is_number(mode) ? zxv_as_number(mode) : -1;
         if (!text(zxv_get(item, zxv_string("uri")), 8192) || !text(revision, 64) ||
             zxv_length(revision) != 64 ||
+            (!zxv_equal(local, zxv_undefined()) &&
+             (!text(local, 16383) || zxv_char_code(local, 0) != '/')) ||
             (!zxv_equal(mode, zxv_undefined()) &&
              !(bits >= 0 && bits <= 0777 && bits == (int)bits)) ||
             (!zxv_equal(digest, zxv_undefined()) &&
