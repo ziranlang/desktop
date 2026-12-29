@@ -72,6 +72,18 @@ int main(void) {
   download_item(&progress, text, downloads, 0, NULL, cancel, &error);
   g_assert_no_error(error);
   g_assert_cmpuint(transferred_bytes(&progress), ==, 11);
+  NetworkJob replacement = {.replace = TRUE, .replaceable = TRUE};
+  g_assert_cmpint(
+      fstatat(downloads, "file name.txt", &replacement.previous, AT_SYMLINK_NOFOLLOW),
+      ==, 0);
+  g_assert_cmpint(symlinkat("file name.txt", downloads, "link"), ==, 0);
+  download_item(&replacement, text, downloads, 0, "link", cancel, &error);
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+  struct stat link_info;
+  g_assert_cmpint(fstatat(downloads, "link", &link_info, AT_SYMLINK_NOFOLLOW), ==, 0);
+  g_assert_true(S_ISLNK(link_info.st_mode));
+  g_assert_cmpint(unlinkat(downloads, "link", 0), ==, 0);
   close(downloads);
   download_item(&progress, docs, home, 0, NULL, cancel, &error);
   g_assert_no_error(error);

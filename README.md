@@ -183,8 +183,7 @@ and reports an error for larger folders. It skips symbolic links.
 
 `desktopNetwork({op: "download", uri, directory})` saves a regular file or folder tree
 under its existing name in an absolute local directory. The worker holds
-that directory open and publishes a complete file without replacing any
-existing entry. Use `upload` with a destination folder `uri` and absolute local `source` to upload a file or folder tree. The provider stages the upload in the selected folder before moving it into place. `createRemoteFile` and `createRemoteFolder` accept the parent `uri` and a single `name`. `renameRemote` takes the item `uri` and a new `name` in the same folder. Transfers and renames never request overwrite and require native server moves for publication. All requests share the network poll and cancellation API.
+that directory open and stages the complete file before publication. Use `upload` with a destination folder `uri` and absolute local `source` to upload a file or folder tree. The provider stages the upload in the selected folder before moving it into place. `createRemoteFile` and `createRemoteFolder` accept the parent `uri` and a single `name`. `renameRemote` takes the item `uri` and a new `name` in the same folder. Uploads and renames require native server moves for publication. Renames always require an unused name. All requests share the network poll and cancellation API.
 Run `tests/webdav.py` with system Python, libphodav 3, PyGObject and GVfs,
 passing the Ziran runner, `run` and `tests/webdav.ts` from the Projects root.
 
@@ -194,7 +193,7 @@ During uploads, downloads and server copies, `transferred` reports bytes written
 
 When `exists` includes `mergeable: true`, retry with `merge: true` to combine directories during a streaming transfer. Only a top-level regular file conflict marked `replaceable: true` permits retry with `replace: true`. Replacement cannot be combined with merging. A nested filename conflict stops the transfer and leaves completed copies in place. Native server moves do not support merging.
 
-Pass an optional single-component `name` on a copy or move to choose the destination name. A top-level collision detected before transfer returns `exists`. The provider never overwrites the existing item.
+Pass an optional single-component `name` on a copy or move to choose the destination name. A top-level collision detected before transfer returns `exists`. The default behavior preserves the existing item.
 
 Set `verify: true` on `download`, `upload` or `copyRemote` to compare the published files byte for byte with their sources. A failed check leaves both copies for inspection.
 
@@ -204,4 +203,4 @@ Folder transfers include hidden files and empty directories. They merge only on 
 
 Mounted entries advertise `canTrash` when GIO supports it. `trashRemote` takes the item `uri`, rechecks support and sends a Trash request to the server. It rejects mount roots and never switches to permanent deletion.
 
-Use `copyRemote` or `moveRemote` with the source `uri` and a mounted folder `destination`. Copy streams each regular file through a staging file. Move requires a native server move. Neither operation replaces existing names or accepts a destination inside the source. `deleteRemote` removes a selected `uri` and its children permanently. Confirm with the user before submitting it. A cancelled or failed deletion may have already removed some children. These operations reject mount roots.
+Use `copyRemote` or `moveRemote` with the source `uri` and a mounted folder `destination`. Copy streams each regular file through a staging file. Move requires a native server move. Both reject a destination inside the source. `deleteRemote` removes a selected `uri` and its children permanently. Confirm with the user before submitting it. A cancelled or failed deletion may have already removed some children. These operations reject mount roots.
