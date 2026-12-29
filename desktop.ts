@@ -72,6 +72,7 @@ export type NetworkLocation = {
   changed?: number;
 };
 export type NetworkRequest =
+  | { op: "previewText" | "previewImage"; uri: string }
   | { op: "browseNetwork"; uri: string }
   | { op: "browseMounted"; uri: string; pageSize?: number }
   | {
@@ -103,7 +104,15 @@ export type NetworkRequest =
       name: string;
     }
   | { op: "pollNetwork" | "cancelNetwork" };
-export type NetworkState = { ok: true; pending: boolean; locations: NetworkLocation[] };
+export type NetworkState = {
+  ok: true;
+  pending: boolean;
+  locations: NetworkLocation[];
+  text?: string;
+  image?: ImageHandle;
+  sourceWidth?: number;
+  sourceHeight?: number;
+};
 export type DeviceRequest =
   | { op: "mount" | "unmount" | "eject"; device: number }
   | { op: "connect"; uri: string }

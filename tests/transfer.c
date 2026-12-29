@@ -10,6 +10,24 @@ int main(void) {
   g_autoptr(GFile) docs = g_file_get_child(root, "Documents");
   g_autoptr(GFile) text = g_file_get_child(docs, "file name.txt");
   g_autoptr(GFile) copy = g_file_get_child(root, "Copy");
+  g_autoptr(GdkPixbuf) pixels = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, 768, 192);
+  gdk_pixbuf_fill(pixels, 0x225588ff);
+  g_autofree char *sample =
+      g_build_filename(g_get_home_dir(), "share", "sample.png", NULL);
+  g_assert_true(gdk_pixbuf_save(pixels, sample, "png", &error, NULL));
+  g_autoptr(GFile) picture = g_file_get_child(root, "sample.png");
+  NetworkJob view = {.op = DESKTOP_REMOTE_IMAGE};
+  read_preview(&view, picture, cancel, &error);
+  g_assert_no_error(error);
+  g_assert_cmpint(view.width, ==, 768);
+  g_assert_cmpint(view.height, ==, 192);
+  g_assert_cmpint(gdk_pixbuf_get_width(view.preview), ==, 512);
+  g_assert_cmpint(gdk_pixbuf_get_height(view.preview), ==, 128);
+  g_clear_object(&view.preview);
+  view.op = DESKTOP_REMOTE_TEXT;
+  read_preview(&view, picture, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+  g_clear_error(&error);
   int home = open(g_get_home_dir(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   g_assert_cmpint(home, >=, 0);
   int downloads = fs_open_rooted(home, "/Downloads");

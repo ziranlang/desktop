@@ -104,6 +104,9 @@ typedef struct {
   char *local;
   char *target_name;
   gboolean conflict;
+  char *excerpt;
+  GdkPixbuf *preview;
+  int width, height;
   gboolean verify;
   guint page_size;
   GFileEnumerator *cursor;
@@ -116,6 +119,8 @@ static void free_network_job(gpointer data) {
     close(job->fd);
   }
   g_clear_object(&job->cursor);
+  g_clear_object(&job->preview);
+  g_free(job->excerpt);
   g_free(job->local);
   g_free(job->target_name);
   g_free(job->name);
@@ -522,8 +527,96 @@ static gboolean same_local_item(NetworkJob *job, GError **error) {
   return TRUE;
 }
 
+static void preview_dimensions(GdkPixbufLoader *loader, int width, int height,
+                               gpointer data) {
+  NetworkJob *job = data;
+  if (width <= 0 || height <= 0 || (gint64)width * height > 32000000) {
+    gdk_pixbuf_loader_set_size(loader, 1, 1);
+    return;
+  }
+  job->width = width;
+  job->height = height;
+  double ratio = MIN(1.0, (double)DESKTOP_MAX_SIZE / MAX(width, height));
+  gdk_pixbuf_loader_set_size(loader, MAX(1, (int)(width * ratio)),
+                             MAX(1, (int)(height * ratio)));
+}
+
+/* Keep the network read and image decode on the worker. Never create a local
+ * file, follow links, or read beyond the selected preview's input budget. */
+static void read_preview(NetworkJob *job, GFile *file, GCancellable *cancel,
+                         GError **error) {
+  g_autoptr(GFileInfo) info =
+      g_file_query_info(file, "standard::type,standard::size,standard::is-symlink",
+                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+  if (!info) {
+    return;
+  }
+  gboolean image = job->op == DESKTOP_REMOTE_IMAGE;
+  gsize limit = image ? 32 * 1024 * 1024 : 65536;
+  if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR ||
+      g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
+      !g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_STANDARD_SIZE) ||
+      g_file_info_get_attribute_uint64(info, G_FILE_ATTRIBUTE_STANDARD_SIZE) > limit) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                        "Preview requires a regular file within the size limit");
+    return;
+  }
+  g_autoptr(GFileInputStream) stream = g_file_read(file, cancel, error);
+  if (!stream) {
+    return;
+  }
+  g_autofree guchar *chunk = g_malloc(65537);
+  if (!image) {
+    gsize length = 0;
+    if (!g_input_stream_read_all(G_INPUT_STREAM(stream), chunk, limit + 1, &length,
+                                 cancel, error)) {
+      return;
+    }
+    if (length > limit || !g_utf8_validate((char *)chunk, length, NULL)) {
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                          "Preview requires UTF-8 text up to 64 KiB");
+      return;
+    }
+    job->excerpt = g_strndup((char *)chunk, length);
+    return;
+  }
+  g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new();
+  g_signal_connect(loader, "size-prepared", G_CALLBACK(preview_dimensions), job);
+  gsize total = 0;
+  while (!*error) {
+    gssize length = g_input_stream_read(G_INPUT_STREAM(stream), chunk,
+                                        MIN(65536, limit - total + 1), cancel, error);
+    if (length <= 0) {
+      break;
+    }
+    total += length;
+    if (total > limit) {
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                          "Image exceeds preview limit");
+      break;
+    }
+    if (!gdk_pixbuf_loader_write(loader, chunk, length, error)) {
+      break;
+    }
+  }
+  if (!gdk_pixbuf_loader_close(loader, *error ? NULL : error) || *error) {
+    return;
+  }
+  GdkPixbuf *pixels = gdk_pixbuf_loader_get_pixbuf(loader);
+  if (!pixels || !job->width || !job->height) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                        "Unsupported image or excessive dimensions");
+    return;
+  }
+  job->preview = gdk_pixbuf_apply_embedded_orientation(pixels);
+}
+
 static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
                           GCancellable *cancel, GError **error) {
+  if (job->op == DESKTOP_REMOTE_TEXT || job->op == DESKTOP_REMOTE_IMAGE) {
+    read_preview(job, file, cancel, error);
+    return;
+  }
   if (job->op == DESKTOP_REMOTE_OPEN) {
     g_autoptr(GFileInfo) info = g_file_query_info(
         file,
@@ -903,6 +996,16 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
         return status(r, "exists", "Destination already exists");
       }
       return gio_error(r, error);
+    }
+    if (finished->excerpt) {
+      put(r, reply, "text", zx_utf8(r, finished->excerpt));
+    }
+    if (finished->preview) {
+      ZxValue image = store_image(desktop, g_steal_pointer(&finished->preview),
+                                  finished->width, finished->height);
+      put(r, image, "pending", zx_boolean(FALSE));
+      put(r, image, "locations", locations);
+      return image;
     }
     for (guint i = 0; i < items->len; i++) {
       GFileInfo *info = items->pdata[i];

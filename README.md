@@ -179,6 +179,8 @@ file has `file` and its byte `size`. Both expose `modified`, `accessed`, `create
 and reports an error for larger folders. It skips symbolic links.
 `desktopHandlers` and `chooseHandler` accept server URIs with a full namespace root. Suggestions use the filename without contacting the server. `desktopNetwork({op: "openRemote", uri, handler})` checks the actual document and opens it with the selected URI-capable desktop application. Omit `handler` for the default application. It skips links and desktop launchers and never downloads a local copy itself.
 
+`previewText` reads a mounted regular file up to 64 KiB into `text` when it is UTF-8. `previewImage` reads up to 32 MiB and returns an `image` handle scaled to 512 pixels, plus `sourceWidth` and `sourceHeight`. Both take `uri` and use the network poll and cancellation API. Release the image like other desktop artwork.
+
 `desktopNetwork({op: "download", uri, directory})` saves a regular file or folder tree
 under its existing name in an absolute local directory. The worker holds
 that directory open and publishes a complete file without replacing any

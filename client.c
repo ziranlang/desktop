@@ -208,6 +208,12 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("moveRemote"))) {
     return DESKTOP_REMOTE_MOVE;
   }
+  if (zxv_equal(op, zxv_string("previewText"))) {
+    return DESKTOP_REMOTE_TEXT;
+  }
+  if (zxv_equal(op, zxv_string("previewImage"))) {
+    return DESKTOP_REMOTE_IMAGE;
+  }
   if (zxv_equal(op, zxv_string("openRemote"))) {
     return DESKTOP_REMOTE_OPEN;
   }
@@ -665,7 +671,9 @@ zx_value desktop_request(zx_value request) {
        !valid_list(zxv_get(reply, zxv_string("volumes")), 1))) {
     return failure("protocol", "Invalid volume list");
   }
-  if (op == DESKTOP_ICON || op == DESKTOP_THUMBNAIL || op == DESKTOP_THEME_ICON) {
+  if (op == DESKTOP_ICON || op == DESKTOP_THUMBNAIL || op == DESKTOP_THEME_ICON ||
+      ((op == DESKTOP_NETWORK_POLL || op == DESKTOP_REMOTE_IMAGE) &&
+       !zxv_equal(zxv_get(reply, zxv_string("image")), zxv_undefined()))) {
     zx_value id = zxv_get(reply, zxv_string("image"));
     if (!zxv_is_number(id)) {
       return failure("protocol", "Missing artwork handle");

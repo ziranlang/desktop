@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preview text and images on mounted servers without saving local copies.
 - Report mounted transfer conflicts before copying and accept a different destination name.
 - Report per-item Trash support and move mounted items to Trash only when the server permits it.
 - Choose a URI-capable application for documents on mounted servers.

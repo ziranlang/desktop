@@ -43,6 +43,16 @@ if (
   throw JSON.stringify(nested);
 }
 const source = nested.locations[0].uri;
+const preview = run({ op: "previewText", uri: source });
+if (!preview.ok || preview.text !== "from WebDAV") {
+  throw "Incorrect server text preview";
+}
+if (
+  run({ op: "previewImage", uri: source }).ok ||
+  run({ op: "previewText", uri: top.locations[0].uri }).ok
+) {
+  throw "Unexpected preview for text as image or directory";
+}
 if (nested.locations[0].canTrash || run({ op: "trashRemote", uri: source }).ok) {
   throw "WebDAV must refuse Trash without deleting the file";
 }
