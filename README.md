@@ -88,6 +88,8 @@ if (desktopCapabilities().devices) {
 }
 ```
 
+When GIO supplies a volume UUID, the device carries that `uuid` both before and after mounting. Use it to remember display preferences across sessions. Only `id` identifies a live target for a device action.
+
 Call `desktopDevice` with `mount`, `unmount` or `eject` and a current device ID.
 IDs belong to live monitor objects. Enumerate again after a change. `connect`
 takes a network `uri` using SMB, SFTP, FTP, FTPS, DAV, DAVS, AFP or NFS.

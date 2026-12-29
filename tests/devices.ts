@@ -22,6 +22,10 @@ if (env("ZX_NAMESPACE_ROOT") === "/") {
   if (!caps.devices || !caps.actions || !list.ok) {
     throw "Missing desktop services";
   }
+  for (const item of list.devices) {
+    if (item.uuid !== undefined && (!item.uuid || item.uuid.length > 256))
+      throw "Invalid volume UUID";
+  }
   const stale = desktopDevice({ op: "eject", device: 2147483647 });
   if (stale.ok || stale.error !== "missing") {
     throw "Expected missing device";

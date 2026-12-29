@@ -286,7 +286,12 @@ static int valid_devices(zx_value items) {
   }
   for (int i = 0; i < zxv_length(items); i++) {
     zx_value device = zxv_get(items, zxv_number(i));
-    if (!object(device) || !valid_id(zxv_get(device, zxv_string("id"))) ||
+    if (!object(device)) {
+      return 0;
+    }
+    zx_value uuid = zxv_get(device, zxv_string("uuid"));
+    if ((!zxv_equal(uuid, zxv_undefined()) && !text(uuid, 256)) ||
+        !valid_id(zxv_get(device, zxv_string("id"))) ||
         !text(zxv_get(device, zxv_string("name")), 8192) || !optional_uri(device) ||
         !device_path(zxv_get(device, zxv_string("path"))) ||
         !is_boolean(zxv_get(device, zxv_string("mounted"))) ||

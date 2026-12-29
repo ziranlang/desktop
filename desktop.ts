@@ -47,6 +47,7 @@ export type DesktopCapabilities = {
 };
 export type DesktopDevice = {
   id: number;
+  uuid?: string;
   name: string;
   path: string;
   uri?: string;
