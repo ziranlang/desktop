@@ -190,6 +190,49 @@ int main(void) {
   g_autoptr(GFile) trashed = g_file_new_build_filename(g_get_user_data_dir(), "Trash",
                                                        "files", "disposable", NULL);
   g_assert_true(g_file_query_exists(trashed, NULL));
+  g_assert_nonnull(trash.changes);
+  NetworkChange *receipt = trash.changes->pdata[0];
+  NetworkJob undo = {.op = DESKTOP_REMOTE_RESTORE,
+                     .uri = uri,
+                     .expected = receipt->revision,
+                     .digest = receipt->digest};
+  g_assert_true(
+      g_file_set_contents(g_file_peek_path(disposable), "occupied", -1, &error));
+  between_servers(&undo, disposable, home_file, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+  g_clear_error(&error);
+  g_assert_true(g_file_query_exists(trashed, NULL));
+  g_assert_true(g_file_delete(disposable, cancel, &error));
+  between_servers(&undo, disposable, home_file, cancel, &error);
+  g_assert_no_error(error);
+  g_assert_true(g_file_query_exists(disposable, NULL));
+  g_assert_false(g_file_query_exists(trashed, NULL));
+  g_clear_object(&undo.output);
+  g_clear_pointer(&trash.changes, g_ptr_array_unref);
+  g_print("Guarded GIO Trash restore and conflict retry passed\n");
+  g_assert_true(g_file_delete(disposable, cancel, &error));
+  g_assert_true(g_file_make_directory(disposable, cancel, &error));
+  g_autoptr(GFile) nested = g_file_get_child(disposable, ".hidden");
+  g_assert_true(g_file_set_contents(g_file_peek_path(nested), "first", -1, &error));
+  trash.expected = NULL;
+  between_servers(&trash, disposable, home_file, cancel, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(trash.changes);
+  receipt = trash.changes->pdata[0];
+  undo.expected = receipt->revision;
+  undo.digest = receipt->digest;
+  g_autoptr(GFile) hidden = g_file_get_child(trashed, ".hidden");
+  int edit = open(g_file_peek_path(hidden), O_WRONLY | O_NOFOLLOW);
+  g_assert_cmpint(edit, >=, 0);
+  g_assert_cmpint(write(edit, "later", 5), ==, 5);
+  close(edit);
+  between_servers(&undo, disposable, home_file, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+  g_clear_error(&error);
+  g_assert_false(g_file_query_exists(disposable, NULL));
+  g_assert_true(g_file_query_exists(hidden, NULL));
+  g_clear_pointer(&trash.changes, g_ptr_array_unref);
+  g_print("Changed hidden item in Trash was retained\n");
   g_cancellable_cancel(cancel);
   verify_transfer(&progress, text, local, TRUE, 0, cancel, &error);
   g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);

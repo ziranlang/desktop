@@ -199,6 +199,8 @@ New files, folders, links, uploads and same-server copies can return `changes` w
 
 `download` and `moveToLocal` return the resulting `local` path and a `digest` covering the parent and entry identities, names, metadata and bytes written. `removeDownload` takes the original server `uri`, the returned path as `source` and `digest`. It checks the complete local tree before unlinking anything, without contacting the server. Use the original revision for a new download. To reverse a move, send its digest on the opposite move to an unused destination. Use the `moveToServer` receipt’s `uri` and `revision` as the source and `expected` for `moveToLocal`. Both directions check the source tree before transferring and again before the ordinary byte comparison and source removal. An interrupted move can leave copies on both sides.
 
+On backends advertising `canTrash`, `trashRemote` returns a receipt only if GIO exposes a new, unique Trash entry with the same original path and a verifiable file and filesystem ID on the same mount. `restoreTrashedRemote` takes the original `uri`, the returned `revision` as `expected` and the tree `digest`. It rechecks identity and contents and requires a native move to the unused original location. A successful restore supplies a fresh revision for `trashRemote`. Without this evidence the client must leave recovery to the backend.
+
 From the Projects root, run the SFTP test with OpenSSH, GVfs, iproute2, util-linux, a private D-Bus session and unprivileged network namespaces available. The fixture creates temporary identities and a loopback-only SFTP server.
 
 ```sh

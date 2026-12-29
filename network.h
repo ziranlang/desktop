@@ -107,7 +107,7 @@ typedef struct {
   guint32 mode, file_mode;
   gboolean recursive;
   char *digest;
-  GFile *output;
+  GFile *output, *relative_to;
   GPtrArray *changes, *manifest;
   gboolean checked_mode, can_chmod;
   gboolean paused;
@@ -1068,6 +1068,8 @@ invalid:
   return NULL;
 }
 
+#include "trash-history.h"
+
 static void between_servers(NetworkJob *job, GFile *file, GFile *root,
                             GCancellable *cancel, GError **error) {
   g_autoptr(GFile) parent = g_file_get_parent(file);
@@ -1084,16 +1086,23 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
   if (job->op == DESKTOP_REMOTE_MOVE && !real_parents(file, root, cancel, error)) {
     return;
   }
+  if (job->op == DESKTOP_REMOTE_RESTORE) {
+    restore_trashed(job, file, root, cancel, error);
+    return;
+  }
   if (job->op == DESKTOP_REMOTE_TRASH) {
+    if (!real_parents(file, root, cancel, error)) {
+      return;
+    }
     // A changed or unsupported backend must never turn Trash into deletion.
     g_autoptr(GFileInfo) info =
-        g_file_query_info(file, REVISION_INFO ",access::can-trash",
+        g_file_query_info(file, REVISION_INFO ",id::filesystem,access::can-trash",
                           G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
     if (!info || !selected_revision(job, info, error)) {
       return;
     }
     if (g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH)) {
-      g_file_trash(file, cancel, error);
+      trash_with_history(job, file, root, info, cancel, error);
     } else {
       g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
                           "This server cannot move the item to Trash");
@@ -1357,7 +1366,7 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
   if (job->op == DESKTOP_REMOTE_COPY || job->op == DESKTOP_REMOTE_MOVE ||
       job->op == DESKTOP_REMOTE_DELETE || job->op == DESKTOP_REMOTE_TRASH ||
       job->op == DESKTOP_REMOTE_CHMOD || job->op == DESKTOP_REMOTE_LINK ||
-      job->op == DESKTOP_REMOTE_UNCREATE) {
+      job->op == DESKTOP_REMOTE_UNCREATE || job->op == DESKTOP_REMOTE_RESTORE) {
     between_servers(job, file, root, cancel, error);
     return;
   }
@@ -1630,7 +1639,7 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
          op == DESKTOP_DOWNLOAD || op == DESKTOP_VERIFY_DOWNLOAD ||
          op == DESKTOP_VERIFY_REMOTE_COPY || op == DESKTOP_REMOTE_CHMOD ||
          op == DESKTOP_REMOTE_LINK || op == DESKTOP_REMOTE_RESOLVE ||
-         op == DESKTOP_REMOTE_UNCREATE)) {
+         op == DESKTOP_REMOTE_UNCREATE || op == DESKTOP_REMOTE_RESTORE)) {
       expected = checked_text(r, location.heap->items[1], 64);
       if (!expected || strlen(expected) != 64 ||
           strspn(expected, "0123456789abcdef") != 64) {
@@ -1713,12 +1722,12 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       option = option.heap->items[0];
     }
     if ((op == DESKTOP_REMOTE_LINK || op == DESKTOP_REMOTE_RESOLVE ||
-         op == DESKTOP_REMOTE_UNCREATE) &&
+         op == DESKTOP_REMOTE_UNCREATE || op == DESKTOP_REMOTE_RESTORE) &&
         !job->expected) {
       free_network_job(job);
       return status(r, "invalid", "Expected a server revision");
     }
-    if (op == DESKTOP_REMOTE_UNCREATE) {
+    if (op == DESKTOP_REMOTE_UNCREATE || op == DESKTOP_REMOTE_RESTORE) {
       job->digest = checked_text(r, option, 64);
       if (!job->digest || strlen(job->digest) != 64 ||
           strspn(job->digest, "0123456789abcdef") != 64) {

@@ -122,7 +122,12 @@ export type NetworkRequest =
       expected: string;
     }
   | { op: "removeDownload"; uri: string; source: string; digest: string }
-  | { op: "removeCreatedRemote"; uri: string; expected: string; digest: string }
+  | {
+      op: "removeCreatedRemote" | "restoreTrashedRemote";
+      uri: string;
+      expected: string;
+      digest: string;
+    }
   | { op: "renameRemote"; uri: string; name: string; expected?: string }
   | { op: "openRemote"; uri: string; handler?: string }
   | {

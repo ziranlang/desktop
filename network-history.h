@@ -25,7 +25,13 @@ static void record_output(NetworkJob *job, GFile *file, const char *kind,
   if (!job->manifest) {
     return;
   }
-  g_autofree char *uri = g_file_get_uri(file);
+  g_autofree char *uri = !job->relative_to ? g_file_get_uri(file)
+                         : g_file_equal(job->relative_to, file)
+                             ? g_strdup(".")
+                             : g_file_get_relative_path(job->relative_to, file);
+  if (!uri) {
+    return;
+  }
   g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
   g_checksum_update(sum, (const guchar *)uri, strlen(uri) + 1);
   g_checksum_update(sum, (const guchar *)kind, strlen(kind) + 1);
@@ -168,7 +174,7 @@ static void collect_server_tree(NetworkJob *job, GFile *file, unsigned depth,
   if (!info || (!depth && !selected_revision(job, info, error))) {
     return;
   }
-  gboolean removing = job->digest != NULL;
+  gboolean removing = job->digest != NULL || job->relative_to;
   GFileType type = g_file_info_get_file_type(info);
   if (mounted_link(info)) {
     if (!removing) {
@@ -239,7 +245,8 @@ static void collect_server_tree(NetworkJob *job, GFile *file, unsigned depth,
     return;
   }
   g_autofree char *uri = g_file_get_uri(file);
-  if (network_kind(uri) != NETWORK_SERVER || plan->len >= 16384) {
+  if ((!job->relative_to && network_kind(uri) != NETWORK_SERVER) ||
+      plan->len >= 16384) {
     g_set_error_literal(
         error, G_IO_ERROR, G_IO_ERROR_FAILED,
         "The server path or selection exceeds the operation limit of 16384 items");
