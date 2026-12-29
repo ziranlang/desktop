@@ -1127,13 +1127,21 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     if (op < DESKTOP_HANDLERS || op > DESKTOP_CHOOSE) {
       return status(r, "invalid", "Unexpected URI");
     }
-    if (desktop->full_root && (op == DESKTOP_HANDLERS || op == DESKTOP_CHOOSE)) {
+    if (desktop->full_root &&
+        (op == DESKTOP_HANDLERS || op == DESKTOP_CHOOSE || op == DESKTOP_SET_DEFAULT)) {
       g_autofree char *uri = checked_text(r, location, 8192);
       if (network_kind(uri) == NETWORK_SERVER) {
         /* Suggest apps without a server read. The worker checks the actual document. */
         g_autoptr(GUri) parsed = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
         g_autofree char *name = g_path_get_basename(g_uri_get_path(parsed));
-        g_autofree char *mime = g_content_type_guess(name, NULL, 0, NULL);
+        gboolean uncertain = FALSE;
+        g_autofree char *mime = g_content_type_guess(name, NULL, 0, &uncertain);
+        if (op == DESKTOP_SET_DEFAULT &&
+            (uncertain || !mime || g_content_type_is_unknown(mime) ||
+             g_str_has_suffix(g_uri_get_path(parsed), "/"))) {
+          return status(r, "unsupported",
+                        "Cannot identify the file type from this server name");
+        }
         return application(r, op, mime, uri, TRUE, option, FALSE);
       }
     }

@@ -632,6 +632,16 @@ zx_value desktop_request(zx_value request) {
             !zxv_is_number(zxv_get(item, zxv_string("size")))))) {
         return failure("protocol", "Invalid network location");
       }
+      zx_value link = zxv_get(item, zxv_string("link"));
+      zx_value target = zxv_get(item, zxv_string("linkTarget"));
+      if ((!zxv_equal(link, zxv_undefined()) && !is_boolean(link)) ||
+          (zxv_equal(link, zxv_boolean(1)) &&
+           (zxv_equal(zxv_get(item, zxv_string("file")), zxv_boolean(1)) ||
+            zxv_equal(zxv_get(item, zxv_string("browse")), zxv_boolean(1)))) ||
+          (!zxv_equal(target, zxv_undefined()) &&
+           (!zxv_equal(link, zxv_boolean(1)) || !text(target, 8192)))) {
+        return failure("protocol", "Invalid server link");
+      }
       zx_value trash = zxv_get(item, zxv_string("canTrash"));
       if (!zxv_equal(trash, zxv_undefined()) && !is_boolean(trash)) {
         return failure("protocol", "Invalid remote Trash capability");

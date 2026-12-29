@@ -1,6 +1,11 @@
 import { env } from "../../process/command";
 import { sleep } from "../../process/process";
-import { desktopDevice, desktopNetwork, desktopHandlers } from "../desktop";
+import {
+  desktopDevice,
+  desktopNetwork,
+  desktopHandlers,
+  desktopRequest
+} from "../desktop";
 import type { NetworkRequest } from "../desktop";
 
 const uri = env("ZX_DAV") || "";
@@ -82,6 +87,30 @@ for (const handler of [
   if (run({ op: "openRemote", uri: source, handler }).ok) {
     throw "Invalid viewer accepted";
   }
+}
+if (
+  desktopRequest({ op: "setDefault", uri: source, handler: "local-only.desktop" }).ok ||
+  desktopRequest({
+    op: "setDefault",
+    uri: source + ".unknownformat",
+    handler: "alternate.desktop"
+  }).ok ||
+  desktopRequest({
+    op: "setDefault",
+    uri: top.locations[0].uri,
+    handler: "alternate.desktop"
+  }).ok
+) {
+  throw "Unsafe server default accepted";
+}
+const changed = desktopRequest({
+  op: "setDefault",
+  uri: source,
+  handler: "alternate.desktop"
+});
+const updated = desktopHandlers({ op: "handlers", uri: source });
+if (!changed.ok || !updated.ok || updated.defaultHandler !== "alternate.desktop") {
+  throw JSON.stringify([changed, updated]);
 }
 const alternate = run({ op: "openRemote", uri: source, handler: "alternate.desktop" });
 if (!alternate.ok) {
