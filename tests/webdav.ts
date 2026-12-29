@@ -118,8 +118,14 @@ if (copy.transferred !== 11) {
   throw "Incorrect copy byte count";
 }
 const conflict = run({ op: "download", uri: source, directory });
-if (conflict.ok || conflict.error !== "exists") {
+if (conflict.ok || !conflict.replaceable || conflict.error !== "exists") {
   throw "Expected a download conflict";
+}
+if (!run({ op: "download", uri: source, directory, replace: true, verify: true }).ok) {
+  throw "Replace download failed";
+}
+if (run({ op: "download", uri: source, directory, replace: true, merge: true }).ok) {
+  throw "Conflicting flags";
 }
 for (const name of [".", "..", "../escaped", "bad/name", ""]) {
   if (run({ op: "download", uri: source, directory, name }).ok) {
@@ -157,6 +163,20 @@ if (put.transferred !== 11) {
 }
 if (run({ op: "upload", uri: root, source: local }).ok) {
   throw "Upload replaced file";
+}
+if (!run({ op: "upload", uri: root, source: local, replace: true, verify: true }).ok) {
+  throw "Replace upload failed";
+}
+if (
+  !run({
+    op: "copyRemote",
+    uri: source,
+    destination: root,
+    replace: true,
+    verify: true
+  }).ok
+) {
+  throw "Replace server copy failed";
 }
 const check = run({ op: "browseMounted", uri: root });
 if (!check.ok || check.locations.length !== 3) {

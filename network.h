@@ -105,7 +105,8 @@ typedef struct {
   char *target_name;
   gboolean paused;
   guint64 transferred;
-  gboolean conflict, mergeable, merge;
+  gboolean conflict, mergeable, merge, replaceable, replace;
+  struct stat previous;
   char *excerpt;
   GdkPixbuf *preview;
   int width, height;
@@ -285,7 +286,17 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
     issue = ESTALE;
   }
   if (!issue && !*error && !g_cancellable_set_error_if_cancelled(cancel, error) &&
-      linkat(folder, stage, folder, name, 0)) {
+      job->replace && job->replaceable && !depth) {
+    if (fstatat(folder, name, &current, AT_SYMLINK_NOFOLLOW) ||
+        !S_ISREG(current.st_mode) || current.st_dev != job->previous.st_dev ||
+        current.st_ino != job->previous.st_ino) {
+      issue = ESTALE;
+    } else if (renameat(folder, stage, folder, name)) {
+      issue = errno;
+    } else {
+      ours = FALSE;
+    }
+  } else if (!issue && !*error && linkat(folder, stage, folder, name, 0)) {
     issue = errno;
   }
   if (ours) {
@@ -311,12 +322,35 @@ static gboolean remote_available(GFile *target, GCancellable *cancel, GError **e
   return FALSE;
 }
 
-static gboolean server_folder(GFile *file, GCancellable *cancel) {
+static gboolean server_type(GFile *file, GCancellable *cancel, GFileType type) {
   g_autoptr(GFileInfo) info =
       g_file_query_info(file, "standard::type,standard::size,standard::is-symlink",
                         G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, NULL);
-  return info && g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY &&
+  return info && g_file_info_get_file_type(info) == type &&
          !g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK);
+}
+
+static gboolean server_folder(GFile *file, GCancellable *cancel) {
+  return server_type(file, cancel, G_FILE_TYPE_DIRECTORY);
+}
+
+static gboolean regular_file(GFile *file, GCancellable *cancel) {
+  return server_type(file, cancel, G_FILE_TYPE_REGULAR);
+}
+
+static gboolean publish_file(NetworkJob *job, GFile *stage, GFile *target,
+                             unsigned depth, GCancellable *cancel, GError **error) {
+  GFileCopyFlags flags =
+      G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS;
+  if (job->replace && job->replaceable && !depth) {
+    if (!regular_file(target, cancel)) {
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                          "Destination changed before replacement");
+      return FALSE;
+    }
+    flags |= G_FILE_COPY_OVERWRITE;
+  }
+  return g_file_move(stage, target, flags, cancel, NULL, NULL, error);
 }
 
 /* Existing directories require explicit consent. Never reuse a link or
@@ -400,8 +434,6 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
     }
     return;
   }
-  GFileCopyFlags flags =
-      G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS;
   if (job->merge && depth && !remote_available(target, cancel, error)) {
     return;
   }
@@ -436,7 +468,7 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
     record_bytes(job, count);
   }
   g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
-  if (*error || !g_file_move(stage, target, flags, cancel, NULL, NULL, error)) {
+  if (*error || !publish_file(job, stage, target, depth, cancel, error)) {
     g_file_delete(stage, NULL, NULL);
   }
 }
@@ -522,10 +554,7 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
     }
     g_input_stream_close(G_INPUT_STREAM(input), cancel, *error ? NULL : error);
     g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
-    if (*error ||
-        !g_file_move(stage, target,
-                     G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS,
-                     cancel, NULL, NULL, error)) {
+    if (*error || !publish_file(job, stage, target, depth, cancel, error)) {
       g_file_delete(stage, NULL, NULL);
     }
   }
@@ -587,16 +616,16 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
     job->mergeable = job->conflict && job->op == DESKTOP_REMOTE_COPY &&
                      !g_file_equal(target, file) && !g_file_has_prefix(file, target) &&
                      server_folder(target, cancel) && server_folder(file, cancel);
-    if (!job->merge || !job->mergeable) {
+    job->replaceable = job->conflict && !g_file_equal(target, file) &&
+                       regular_file(file, cancel) && regular_file(target, cancel);
+    if (!(job->merge && job->mergeable) && !(job->replace && job->replaceable)) {
       return;
     }
     job->conflict = FALSE;
     g_clear_error(error);
   }
   if (job->op == DESKTOP_REMOTE_MOVE) {
-    g_file_move(file, target,
-                G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS,
-                cancel, NULL, NULL, error);
+    publish_file(job, file, target, 0, cancel, error);
   } else {
     remote_tree(job, file, target, 0, cancel, error);
     if (!*error && job->verify) {
@@ -752,7 +781,9 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     if (name && *name && !strchr(name, '/') && strcmp(name, ".") &&
         strcmp(name, "..") && !fstatat(job->fd, name, &st, AT_SYMLINK_NOFOLLOW)) {
       job->mergeable = S_ISDIR(st.st_mode) && server_folder(file, cancel);
-      if (!job->merge || !job->mergeable) {
+      job->replaceable = S_ISREG(st.st_mode) && regular_file(file, cancel);
+      job->previous = st;
+      if (!(job->merge && job->mergeable) && !(job->replace && job->replaceable)) {
         job->conflict = TRUE;
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
                             "Destination already exists");
@@ -795,7 +826,12 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
                      (job->op == DESKTOP_UPLOAD || job->op == DESKTOP_MOVE_TO_SERVER) &&
                      !fstat(job->fd, &source) && S_ISDIR(source.st_mode) &&
                      server_folder(target, cancel);
-    if (!job->merge || !job->mergeable) {
+    job->replaceable =
+        job->conflict &&
+        (job->op == DESKTOP_UPLOAD || job->op == DESKTOP_MOVE_TO_SERVER) &&
+        !fstat(job->fd, &source) && S_ISREG(source.st_mode) &&
+        regular_file(target, cancel);
+    if (!(job->merge && job->mergeable) && !(job->replace && job->replaceable)) {
       return;
     }
     job->conflict = FALSE;
@@ -990,11 +1026,16 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
          op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER)) {
       job->merge = TRUE;
     }
-    if (option.type == ZX_ARRAY && (option.heap->length == 2 || job->merge) &&
+    if (option.type == ZX_ARRAY && option.heap->length == 3 &&
+        option.heap->items[2].type == ZX_NUMBER && option.heap->items[2].number == 2) {
+      job->replace = TRUE;
+    }
+    if (option.type == ZX_ARRAY &&
+        (option.heap->length == 2 || job->merge || job->replace) &&
         (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD || op == DESKTOP_REMOTE_COPY ||
          op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER ||
          op == DESKTOP_REMOTE_MOVE)) {
-      if (!job->merge || option.heap->items[1].type != ZX_VOID) {
+      if ((!job->merge && !job->replace) || option.heap->items[1].type != ZX_VOID) {
         job->target_name = checked_text(r, option.heap->items[1], 8192);
         const char *name = job->target_name;
         if (!name || !*name || strchr(name, '/') || !strcmp(name, ".") ||
@@ -1119,6 +1160,9 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
         ZxValue conflict = status(r, "exists", "Destination already exists");
         if (finished->mergeable) {
           put(r, conflict, "mergeable", zx_boolean(TRUE));
+        }
+        if (finished->replaceable) {
+          put(r, conflict, "replaceable", zx_boolean(TRUE));
         }
         return conflict;
       }

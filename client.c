@@ -507,15 +507,23 @@ zx_value desktop_request(zx_value request) {
       return failure("invalid", "Expected a merge flag for a streaming transfer");
     }
     int merging = zxv_equal(merge, zxv_boolean(1));
-    if (merging || !zxv_equal(name, zxv_undefined())) {
+    zx_value replace = zxv_get(request, zxv_string("replace"));
+    if (!zxv_equal(replace, zxv_undefined()) && !is_boolean(replace)) {
+      return failure("invalid", "Expected a replacement flag");
+    }
+    int replacing = zxv_equal(replace, zxv_boolean(1));
+    if (merging && replacing) {
+      return failure("invalid", "Choose merge or replace");
+    }
+    if (merging || replacing || !zxv_equal(name, zxv_undefined())) {
       if (!zxv_equal(name, zxv_undefined()) && !text(name, 8192)) {
         return failure("invalid", "Expected a destination name");
       }
       zx_value pair = zxv_array();
       zxv_set(pair, zxv_number(0), option);
       zxv_set(pair, zxv_number(1), name);
-      if (merging) {
-        zxv_set(pair, zxv_number(2), merge);
+      if (merging || replacing) {
+        zxv_set(pair, zxv_number(2), replacing ? zxv_number(2) : merge);
       }
       option = pair;
     }

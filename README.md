@@ -192,7 +192,7 @@ Pass `paused: true` with `pollNetwork` to suspend a streaming transfer at its ne
 
 During uploads, downloads and server copies, `transferred` reports bytes written so far across the entire item, including nested files. It excludes verification reads and is absent until the first write. Completion still requires a successful final poll.
 
-When `exists` includes `mergeable: true`, retry with `merge: true` to combine directories during a streaming transfer. Existing files are never overwritten. A nested filename conflict stops the transfer and leaves completed copies in place. Native server moves do not support merging.
+When `exists` includes `mergeable: true`, retry with `merge: true` to combine directories during a streaming transfer. Only a top-level regular file conflict marked `replaceable: true` permits retry with `replace: true`. Replacement cannot be combined with merging. A nested filename conflict stops the transfer and leaves completed copies in place. Native server moves do not support merging.
 
 Pass an optional single-component `name` on a copy or move to choose the destination name. A top-level collision detected before transfer returns `exists`. The provider never overwrites the existing item.
 
@@ -200,7 +200,7 @@ Set `verify: true` on `download`, `upload` or `copyRemote` to compare the publis
 
 `moveToLocal` and `moveToServer` accept the same arguments as `download` and `upload`. They compare each published file byte for byte and recheck its metadata before removing the source. A cancelled folder move can leave items split between both locations.
 
-Folder transfers include hidden files and empty directories. They never merge into existing folders and stop at links, special files or 128 levels of directories. Each completed file remains available on error or cancellation. Run `sh tests/transfer.sh` for a round trip through a temporary WebDAV share, duplicate checks, link rejection and cancellation.
+Folder transfers include hidden files and empty directories. They merge only on request and stop at links, special files or 128 levels of directories. Each completed file remains available on error or cancellation. Run `sh tests/transfer.sh` for a round trip through a temporary WebDAV share, duplicate checks, link rejection and cancellation.
 
 Mounted entries advertise `canTrash` when GIO supports it. `trashRemote` takes the item `uri`, rechecks support and sends a Trash request to the server. It rejects mount roots and never switches to permanent deletion.
 

@@ -4,7 +4,7 @@
 
 - Pause, resume and report bytes written while copying files and folders to, from or between mounted servers.
 - Preview text and images on mounted servers without saving local copies.
-- Allow explicit folder merges and alternative destination names on mounted transfer conflicts.
+- Allow explicit file replacement, folder merges and alternative names on mounted transfer conflicts.
 - Report per-item Trash support and move mounted items to Trash only when the server permits it.
 - Choose a URI-capable application for documents on mounted servers.
 
