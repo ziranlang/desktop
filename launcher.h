@@ -145,12 +145,13 @@ static ZxValue open_launcher(ZxRuntime *r, DesktopCommand op, char *path, int fd
     }
     /* Labels are optional presentation data. Only use them for protected
      * system launchers or the owner's explicitly executable files. */
-    if (info && !(st.st_mode & (S_IWGRP | S_IWOTH)) &&
+    if (!(st.st_mode & (S_IWGRP | S_IWOTH)) &&
         ((st.st_uid == geteuid() && (st.st_mode & S_IXUSR)) ||
          (st.st_uid == 0 &&
           (g_str_has_prefix(path, "/usr/share/applications/") ||
            g_str_has_prefix(path, "/usr/local/share/applications/"))))) {
-      const char *name = g_app_info_get_name(G_APP_INFO(info));
+      g_autofree char *name =
+          g_key_file_get_locale_string(keys, "Desktop Entry", "Name", NULL, NULL);
       if (name && *name && strlen(name) <= 512 && !strpbrk(name, "\r\n\t")) {
         put(r, reply, "name", zx_utf8(r, name));
         g_autofree char *icon =

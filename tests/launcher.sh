@@ -13,7 +13,7 @@ ln -s "$LAUNCHER_TEST" "$LAUNCHER_TEST.link.desktop"
 for root in "$work" /; do
   ZX_NAMESPACE_ROOT="$root" ziran/ziran/ziran run ziran/ziran/modules/desktop/tests/launcher.ts
 done
-chmod 700 "$LAUNCHER_TEST"
+chmod 700 "$LAUNCHER_TEST" "$LINK_TEST"
 # Approval is stored in the GVfs metadata of a private session.
 ZX_EXPECT_LABEL=1 ZX_NAMESPACE_ROOT=/ dbus-run-session -- ziran/ziran/ziran run ziran/ziran/modules/desktop/tests/launcher.ts
 sleep .3
