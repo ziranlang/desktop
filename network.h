@@ -597,7 +597,8 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
     }
   }
   const char *attributes = "standard::name,standard::display-name,standard::target-uri,"
-                           "standard::type,standard::size,standard::is-symlink";
+                           "standard::type,standard::size,standard::is-symlink,time::"
+                           "modified,time::created,time::access,time::changed";
   g_autoptr(GFileEnumerator) children = g_file_enumerate_children(
       file, attributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, &error);
   if (!remote && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_MOUNTED)) {
@@ -796,6 +797,16 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
         put(r, item, "size",
             zx_number((double)g_file_info_get_attribute_uint64(
                 info, G_FILE_ATTRIBUTE_STANDARD_SIZE)));
+      }
+      const char *attributes[] = {
+          G_FILE_ATTRIBUTE_TIME_MODIFIED, G_FILE_ATTRIBUTE_TIME_CREATED,
+          G_FILE_ATTRIBUTE_TIME_ACCESS, G_FILE_ATTRIBUTE_TIME_CHANGED};
+      const char *keys[] = {"modified", "created", "accessed", "changed"};
+      for (guint j = 0; j < G_N_ELEMENTS(keys); ++j) {
+        if (g_file_info_has_attribute(info, attributes[j])) {
+          put(r, item, keys[j],
+              zx_number((double)g_file_info_get_attribute_uint64(info, attributes[j])));
+        }
       }
       zx_set(r, locations, zx_number(i), item);
     }

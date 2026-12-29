@@ -520,6 +520,13 @@ zx_value desktop_request(zx_value request) {
             !zxv_is_number(zxv_get(item, zxv_string("size")))))) {
         return failure("protocol", "Invalid network location");
       }
+      const char *dates[] = {"modified", "created", "accessed", "changed"};
+      for (int j = 0; j < 4; ++j) {
+        zx_value date = zxv_get(item, zxv_string(dates[j]));
+        if (!zxv_equal(date, zxv_undefined()) && !zxv_is_number(date)) {
+          return failure("protocol", "Invalid network timestamp");
+        }
+      }
     }
   }
   if (op == DESKTOP_RECENT || op == DESKTOP_MANAGER_POLL ||

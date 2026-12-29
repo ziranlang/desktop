@@ -32,7 +32,8 @@ if (
   !nested.ok ||
   nested.locations.length !== 1 ||
   !nested.locations[0].file ||
-  nested.locations[0].size !== 11
+  nested.locations[0].size !== 11 ||
+  (nested.locations[0].modified !== undefined && !(nested.locations[0].modified > 0))
 )
   throw JSON.stringify(nested);
 const source = nested.locations[0].uri;

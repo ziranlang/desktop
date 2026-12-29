@@ -61,6 +61,10 @@ export type NetworkLocation = {
   browse: boolean;
   file?: boolean;
   size?: number;
+  modified?: number;
+  created?: number;
+  accessed?: number;
+  changed?: number;
 };
 export type NetworkRequest =
   | { op: "browseNetwork" | "browseMounted"; uri: string }

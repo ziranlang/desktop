@@ -170,7 +170,7 @@ On a full Linux root, `inspectLauncher` returns the GIO command and a content ve
 
 With full desktop access, use `desktopNetwork({op: "browseMounted", uri})`
 for an already mounted GVfs server. A directory has `browse` set. A regular
-file has `file` and its byte `size`. The provider lists up to 16,384 items
+file has `file` and its byte `size`. Both expose `modified`, `accessed`, `created` and `changed` in Unix seconds when available. The provider lists up to 16,384 items
 and reports an error for larger folders. It skips symbolic links.
 `desktopNetwork({op: "openRemote", uri})` opens a regular document on a mounted server with its default URI-capable application. It skips links and desktop launchers and never downloads a local copy itself.
 
