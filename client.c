@@ -76,6 +76,9 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("closeWindows"))) {
     return DESKTOP_WINDOWS_CLOSE;
   }
+  if (zxv_equal(op, zxv_string("pollVolumeManager"))) {
+    return DESKTOP_VOLUME_MANAGER;
+  }
   if (zxv_equal(op, zxv_string("pollFileManager"))) {
     return DESKTOP_MANAGER_POLL;
   }
@@ -359,6 +362,10 @@ zx_value desktop_request(zx_value request) {
     if (link || !text(path, 255) ||
         !(size >= 1 && size <= DESKTOP_MAX_SIZE && size == (int)size)) {
       return failure("invalid", "Expected a theme icon name and size");
+    }
+  } else if (op == DESKTOP_VOLUME_MANAGER) {
+    if (link || !zxv_equal(path, zxv_undefined())) {
+      return failure("invalid", "Expected no location");
     }
   } else if (op >= DESKTOP_WINDOWS_POLL && op <= DESKTOP_WINDOWS_POLL_TABS) {
     if (link || !zxv_equal(path, zxv_undefined())) {
@@ -806,7 +813,8 @@ zx_value desktop_request(zx_value request) {
          !zxv_equal(method, zxv_string("ShowItemProperties")))) {
       return failure("protocol", "Invalid file manager response");
     }
-  } else if (op >= DESKTOP_NETWORK_BROWSE && op != DESKTOP_THEME_ICON) {
+  } else if (op >= DESKTOP_NETWORK_BROWSE && op != DESKTOP_THEME_ICON &&
+             op != DESKTOP_VOLUME_MANAGER) {
     zx_value bytes = zxv_get(reply, zxv_string("transferred"));
     if (!zxv_equal(bytes, zxv_undefined()) &&
         (!zxv_is_number(bytes) || !(zxv_as_number(bytes) >= 0))) {

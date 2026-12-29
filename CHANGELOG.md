@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run the Xfce volume manager for new devices and inserted discs while an application polls for them.
 - Report disk usage and symbolic link lengths when supplied by a mounted server.
 - Check selected server items for changes before renames, removal and transfers.
 - Change permissions recursively and verify undo of created files, copies and other changes on mounted servers.

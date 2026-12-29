@@ -33,6 +33,7 @@ typedef struct {
   gsize version_bytes;
   guint move_steps;
   struct FileManager *manager;
+  struct VolumeManager *volume_manager;
   WindowGroup *windows;
   gboolean full_root;
   ZxRuntime *runtime;
@@ -784,6 +785,7 @@ static ZxValue device_state(Desktop *desktop) {
 }
 
 #include "file-manager.h"
+#include "volume-manager.h"
 
 static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
                        ZxValue location) {
@@ -935,7 +937,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_RESTORE_MOVE &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_VOLUME_MANAGER &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -1075,6 +1077,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   if (op >= DESKTOP_INSPECT_LAUNCHER && op <= DESKTOP_EDIT_LAUNCHER) {
     return launcher_request(desktop, op, location, option);
   }
+  if (op == DESKTOP_VOLUME_MANAGER) {
+    return vm_poll(r, &desktop->volume_manager);
+  }
   if (op == DESKTOP_MANAGER_POLL) {
     return fm_poll(desktop);
   }
@@ -1181,6 +1186,7 @@ static void dispose(void *data) {
   if (desktop->manager) {
     g_bus_unown_name(desktop->manager->owner);
   }
+  vm_free(desktop->volume_manager);
   cancel_network(desktop);
   g_queue_clear_full(&desktop->versions, release_version);
   dispose_extensions(desktop->extensions);

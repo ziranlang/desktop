@@ -234,6 +234,8 @@ export type DesktopRequest =
   /** `trust` marks the inspected contents as secure before launching them. */
   | { op: "runLauncher"; path: string; version: string; trust?: boolean }
   | { op: "openTabs" | "selectTabs"; paths: string[] }
+  /** Start `thunar-volman` for devices connected since the first call. */
+  | { op: "pollVolumeManager" }
   | { op: "pollTabs" | "pollFileManager" | "pollWindows" | "closeWindows" }
   | { op: "recent" }
   | { op: "forgetRecent"; path: string }
