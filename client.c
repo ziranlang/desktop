@@ -31,6 +31,8 @@ static zx_value capabilities(zx_value flags) {
   zxv_set(result, zxv_string("terminal"), zxv_boolean((bits & DESKTOP_SHELL) != 0));
   zxv_set(result, zxv_string("volumes"), zxv_boolean((bits & DESKTOP_MOUNTS) != 0));
   zxv_set(result, zxv_string("links"), zxv_boolean((bits & DESKTOP_LINKS) != 0));
+  zxv_set(result, zxv_string("windowGroup"),
+          zxv_boolean((bits & DESKTOP_WINDOW_GROUP) != 0));
   zxv_set(result, zxv_string("newWindow"),
           zxv_boolean((bits & DESKTOP_NEW_WINDOW) != 0));
   zxv_set(result, zxv_string("activity"), zxv_boolean((bits & DESKTOP_ACTIVITY) != 0));
@@ -58,6 +60,12 @@ static int operation(zx_value op) {
   }
   if (zxv_equal(op, zxv_string("editLauncher"))) {
     return DESKTOP_EDIT_LAUNCHER;
+  }
+  if (zxv_equal(op, zxv_string("pollWindows"))) {
+    return DESKTOP_WINDOWS_POLL;
+  }
+  if (zxv_equal(op, zxv_string("closeWindows"))) {
+    return DESKTOP_WINDOWS_CLOSE;
   }
   if (zxv_equal(op, zxv_string("pollFileManager"))) {
     return DESKTOP_MANAGER_POLL;
@@ -282,7 +290,11 @@ zx_value desktop_request(zx_value request) {
   zx_value uri = zxv_get(request, zxv_string("uri"));
   zx_value option = zxv_undefined();
   int link = !zxv_equal(uri, zxv_undefined());
-  if (op >= DESKTOP_MOUNTED_BROWSE) {
+  if (op >= DESKTOP_WINDOWS_POLL) {
+    if (link || !zxv_equal(path, zxv_undefined())) {
+      return failure("invalid", "Unexpected window location");
+    }
+  } else if (op >= DESKTOP_MOUNTED_BROWSE) {
     if (!zxv_equal(path, zxv_undefined()) || !text(uri, 8192)) {
       return failure("invalid", "Expected a mounted address");
     }
@@ -447,6 +459,11 @@ zx_value desktop_request(zx_value request) {
         (!text(zxv_get(reply, zxv_string("command")), 16383) ||
          !text(zxv_get(reply, zxv_string("version")), 64))) {
       return failure("protocol", "Invalid launcher details");
+    }
+  } else if (op >= DESKTOP_WINDOWS_POLL) {
+    if (op == DESKTOP_WINDOWS_POLL &&
+        !is_boolean(zxv_get(reply, zxv_string("closeRequested")))) {
+      return failure("protocol", "Invalid window notification");
     }
   } else if (op == DESKTOP_MANAGER_POLL) {
     zx_value method = zxv_get(reply, zxv_string("method"));

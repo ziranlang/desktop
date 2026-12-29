@@ -35,6 +35,7 @@ if (available.ok) {
 | `icon`, `thumbnail` | `desktopArtwork` takes `path` and an integer `size` of 1–512 layout pixels. On a scaled display the picture has more pixels, so give its `<img>` a width and height. System icons come from the display theme. Thumbnails use installed image decoders with a 32 MiB input and 32 megapixel limit. |
 | `release` | Pass the returned `image` to `desktopRequest` when it leaves the view or cache. Each runtime owns up to 4096 live PNG handles and 64 MiB of encoded data. Closing the runtime disposes of remaining artwork. |
 | `terminal` | Launch the installed `terminal` executable with `--working-directory` and a separate UTF-8 directory argument. |
+| `windowGroup` | Standalone Linux windows can opt into session notifications with `pollWindows`. `closeWindows` asks other instances of the same executable on the same display and namespace root to close. Each window decides whether to act. |
 | `newWindow` | A standalone native GUI can reopen its own executable with `--location` and the virtual directory. With full filesystem access it also accepts a password-free server `uri` or a Network, Recent, Computer or Trash root. The application handles the argument. Embedded and generic runners lack this capability. |
 
 `desktopActivity()` returns aggregate session `idleMs` and suspend-inclusive

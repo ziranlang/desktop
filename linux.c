@@ -13,6 +13,7 @@
 #include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
+#include "window-group.h"
 
 enum { ARTWORK_LIMIT = 64 * 1024 * 1024, HANDLER_LIMIT = 512, VOLUME_LIMIT = 256 };
 
@@ -29,6 +30,7 @@ typedef struct {
   DeviceOperation *job;
   GTask *network;
   struct FileManager *manager;
+  WindowGroup *windows;
   gboolean full_root;
   ZxRuntime *runtime;
   int root;
@@ -903,7 +905,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_REMOTE_OPEN &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_WINDOWS_CLOSE &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -939,6 +941,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
         flags |= DESKTOP_ICONS;
         if (standalone(r)) {
           flags |= DESKTOP_NEW_WINDOW;
+          if (g_getenv("DBUS_SESSION_BUS_ADDRESS")) {
+            flags |= DESKTOP_WINDOW_GROUP;
+          }
         }
         char *program = g_find_program_in_path("terminal");
         if (program) {
@@ -954,6 +959,30 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   }
   if (op == DESKTOP_ACTIVITY_SAMPLE) {
     return activity(desktop);
+  }
+  if (op == DESKTOP_WINDOWS_POLL || op == DESKTOP_WINDOWS_CLOSE) {
+    if (!standalone(r) || !g_getenv("DBUS_SESSION_BUS_ADDRESS") || desktop->root < 0) {
+      return status(r, "unsupported",
+                    "Window groups require a standalone desktop session");
+    }
+    GError *error = NULL;
+    if (!desktop->windows) {
+      desktop->windows = windows_join(desktop->root, &error);
+    }
+    if (!desktop->windows) {
+      return gio_error(r, error);
+    }
+    if (op == DESKTOP_WINDOWS_CLOSE) {
+      return windows_notify(desktop->windows, &error) ? status(r, NULL, NULL)
+                                                      : gio_error(r, error);
+    }
+    for (int i = 0; i < 8 && g_main_context_pending(NULL); i++) {
+      g_main_context_iteration(NULL, FALSE);
+    }
+    ZxValue reply = status(r, NULL, NULL);
+    put(r, reply, "closeRequested", zx_boolean(desktop->windows->requested));
+    desktop->windows->requested = FALSE;
+    return reply;
   }
   if (op >= DESKTOP_ACTION && !desktop->full_root) {
     return status(r, "denied",
@@ -1043,6 +1072,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
 
 static void dispose(void *data) {
   Desktop *desktop = data;
+  windows_leave(desktop->windows);
   if (desktop->manager) {
     g_bus_unown_name(desktop->manager->owner);
   }

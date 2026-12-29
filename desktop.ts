@@ -42,6 +42,7 @@ export type DesktopCapabilities = {
   recent: boolean;
   links: boolean;
   newWindow: boolean;
+  windowGroup: boolean;
   activity: boolean;
 };
 export type DesktopDevice = {
@@ -104,7 +105,7 @@ export const inspectLauncher = desktop_request as (request: {
 export type DesktopRequest =
   | { op: "editLauncher" | "inspectLauncher"; path: string }
   | { op: "runLauncher"; path: string; version: string }
-  | { op: "pollFileManager" }
+  | { op: "pollFileManager" | "pollWindows" | "closeWindows" }
   | { op: "recent" }
   | { op: "forgetRecent"; path: string }
   | ExtensionQuery
@@ -159,6 +160,9 @@ export type DesktopResult =
 export const desktopRequest = desktop_request as (
   request: DesktopRequest
 ) => DesktopResult;
+export const pollWindows = desktop_request as (request: {
+  op: "pollWindows";
+}) => { ok: true; closeRequested: boolean } | DesktopError;
 export const recentFiles = desktop_request as (request: {
   op: "recent";
 }) => RecentFiles | DesktopError;
