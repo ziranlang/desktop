@@ -136,7 +136,13 @@ export type HandlerResult = {
   handlers: DesktopHandler[];
 };
 export type VolumeResult = { ok: true; volumes: DesktopVolume[]; revision: number };
-export type ArtworkResult = { ok: true; image: ImageHandle };
+export type ArtworkResult = {
+  ok: true;
+  image: ImageHandle;
+  /** Encoded source dimensions before thumbnail scaling and EXIF rotation. */
+  sourceWidth?: number;
+  sourceHeight?: number;
+};
 export type ChoiceResult = { ok: true; handler: DesktopHandler };
 /** Aggregate OS idle time and uptime including/excluding suspend, in milliseconds. */
 export type DesktopActivity = {

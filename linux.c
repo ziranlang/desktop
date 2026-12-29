@@ -400,7 +400,7 @@ static ZxValue release_image(Desktop *desktop, ZxValue handle) {
   return status(r, NULL, NULL);
 }
 
-static ZxValue store_image(Desktop *desktop, GdkPixbuf *pixels) {
+static ZxValue store_image(Desktop *desktop, GdkPixbuf *pixels, int width, int height) {
   ZxRuntime *r = desktop->runtime;
   char *bytes = NULL;
   size_t length = 0;
@@ -425,6 +425,10 @@ static ZxValue store_image(Desktop *desktop, GdkPixbuf *pixels) {
                       g_bytes_new_take(bytes, length));
   ZxValue result = status(r, NULL, NULL);
   put(r, result, "image", zx_number(id));
+  if (width && height) {
+    put(r, result, "sourceWidth", zx_number(width));
+    put(r, result, "sourceHeight", zx_number(height));
+  }
   return result;
 }
 
@@ -453,7 +457,8 @@ static ZxValue icon(Desktop *desktop, const char *mime, int size) {
   GError *error = NULL;
   GdkPixbuf *pixels = gtk_icon_info_load_icon(info, &error);
   g_object_unref(info);
-  return pixels ? store_image(desktop, pixels) : gio_error(desktop->runtime, error);
+  return pixels ? store_image(desktop, pixels, 0, 0)
+                : gio_error(desktop->runtime, error);
 }
 
 static ZxValue thumbnail(Desktop *desktop, int fd, const struct stat *st, int size) {
@@ -482,7 +487,7 @@ static ZxValue thumbnail(Desktop *desktop, int fd, const struct stat *st, int si
   }
   GdkPixbuf *oriented = gdk_pixbuf_apply_embedded_orientation(pixels);
   g_object_unref(pixels);
-  return store_image(desktop, oriented);
+  return store_image(desktop, oriented, width, height);
 }
 
 static void mount_event(GVolumeMonitor *monitor, GMount *mount, gpointer data) {

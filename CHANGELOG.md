@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Return the original pixel dimensions with Linux thumbnails.
 - Stream mounted directories in cancellable pages without a total entry limit.
 - Report available timestamps for files and folders on mounted servers.
 - Move files and folders between local storage and mounted servers with content verification.
