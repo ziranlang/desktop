@@ -7,10 +7,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from desktop_workers import supervise_workers
 
 if [name for _, name in socket.if_nameindex()] != ['lo']:
     raise RuntimeError('Use tests/sftp.sh to isolate the network')
-with tempfile.TemporaryDirectory() as work:
+with tempfile.TemporaryDirectory() as work, supervise_workers():
     home = Path(work)
     share = home / 'share'
     share.mkdir()

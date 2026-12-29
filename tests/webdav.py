@@ -6,16 +6,10 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from gi.repository import GLib
+from desktop_workers import supervise_workers
 
-# Reap this private bus's workers before removing their home. In particular,
-# gvfsd-metadata may finish writing its journal after dbus-run-session exits.
-PR_SET_CHILD_SUBREAPER = 36
-if c.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1):
-    raise RuntimeError('Cannot supervise WebDAV test workers')
-
-with tempfile.TemporaryDirectory() as work:
+with tempfile.TemporaryDirectory() as work, supervise_workers():
     root = Path(work)
     share = root / 'share'
     (share / 'Documents').mkdir(parents=True)
@@ -64,13 +58,3 @@ with tempfile.TemporaryDirectory() as work:
     finally:
         loop.quit()
         thread.join()
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                if os.waitpid(-1, os.WNOHANG)[0]:
-                    continue
-            except ChildProcessError:
-                break
-            if time.monotonic() >= deadline:
-                raise RuntimeError('Private WebDAV test workers did not exit')
-            time.sleep(0.02)
