@@ -702,6 +702,10 @@ zx_value desktop_request(zx_value request) {
     }
     for (int i = 0; i < zxv_length(paths); i++) {
       zx_value item = zxv_get(paths, zxv_number(i));
+      if (op == DESKTOP_MANAGER_POLL && text(item, 8192) &&
+          zxv_as_number(zxv_method1(item, "indexOf", zxv_string("://"))) > 0) {
+        continue;
+      }
       if (!text(item, 16383) || zxv_char_code(item, 0) != '/') {
         return failure("protocol", "Invalid file path");
       }

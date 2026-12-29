@@ -17,6 +17,9 @@ typedef struct FileManager {
 } FileManager;
 
 static char *fm_path(const char *uri) {
+  if (network_kind(uri) == NETWORK_SERVER) {
+    return g_strdup(uri);
+  }
   if (!uri || strlen(uri) > 16383 || !g_str_has_prefix(uri, "file://") ||
       strchr(uri, '?') || strchr(uri, '#')) {
     return NULL;
@@ -65,7 +68,8 @@ static void fm_call(GDBusConnection *connection, const char *sender, const char 
   return;
 invalid:
   g_dbus_method_invocation_return_error_literal(
-      invocation, G_DBUS_ERROR, G_DBUS_ERROR_INVALID_ARGS, "Expected local file URIs");
+      invocation, G_DBUS_ERROR, G_DBUS_ERROR_INVALID_ARGS,
+      "Expected local file or supported server URIs without passwords");
 }
 
 static void fm_connected(GDBusConnection *connection, const char *name, gpointer data) {

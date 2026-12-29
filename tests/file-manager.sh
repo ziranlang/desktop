@@ -13,8 +13,10 @@ ZX_NAMESPACE_ROOT=/ dbus-run-session -- timeout 20 sh -ec '
  }
  if send ShowItems "[\"file://other/tmp/x\"]"; then exit 1; fi
  if send ShowItems "[\"https://localhost/\"]"; then exit 1; fi
+ if send ShowItems "[\"sftp://user:pass@example.org/file\"]"; then exit 1; fi
+ if send ShowItems "[\"dav://localhost/path?query\"]"; then exit 1; fi
  for kind in ShowFolders ShowItems ShowItemProperties; do
-   send "$kind" "[\"file:///tmp/a%20b\",\"file://localhost/tmp/c\"]"
+   send "$kind" "[\"file:///tmp/a%20b\",\"file://localhost/tmp/c\",\"dav://localhost/dir/a%20b\"]"
  done
  wait "$pid"
 '
