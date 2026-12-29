@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report per-item Trash support and move mounted items to Trash only when the server permits it.
 - Choose a URI-capable application for documents on mounted servers.
 
 - Create empty files on mounted servers without replacing existing items.

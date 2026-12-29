@@ -63,6 +63,7 @@ export type NetworkLocation = {
   uri: string;
   browse: boolean;
   file?: boolean;
+  canTrash?: boolean;
   size?: number;
   modified?: number;
   created?: number;
@@ -73,7 +74,7 @@ export type NetworkRequest =
   | { op: "browseNetwork"; uri: string }
   | { op: "browseMounted"; uri: string; pageSize?: number }
   | { op: "copyRemote" | "moveRemote"; uri: string; destination: string }
-  | { op: "deleteRemote"; uri: string }
+  | { op: "deleteRemote" | "trashRemote"; uri: string }
   | { op: "openRemote"; uri: string; handler?: string }
   | { op: "download" | "moveToLocal"; uri: string; directory: string }
   | { op: "upload" | "moveToServer"; uri: string; source: string }

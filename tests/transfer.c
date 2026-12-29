@@ -48,6 +48,19 @@ int main(void) {
   g_assert_true(g_file_query_exists(text, NULL));
   g_assert_true(
       g_file_set_contents(g_file_peek_path(local), "from WebDAV", -1, &error));
+  /* WebDAV has no Trash. Exercise the same worker on the fixture's isolated
+   * GIO home volume, which does expose access::can-trash. */
+  g_autoptr(GFile) home_file = g_file_new_for_path(g_get_home_dir());
+  g_autoptr(GFile) disposable = g_file_get_child(home_file, "disposable");
+  g_assert_true(
+      g_file_set_contents(g_file_peek_path(disposable), "recover", -1, &error));
+  NetworkJob trash = {.op = DESKTOP_REMOTE_TRASH};
+  between_servers(&trash, disposable, home_file, cancel, &error);
+  g_assert_no_error(error);
+  g_assert_false(g_file_query_exists(disposable, NULL));
+  g_autoptr(GFile) trashed = g_file_new_build_filename(g_get_user_data_dir(), "Trash",
+                                                       "files", "disposable", NULL);
+  g_assert_true(g_file_query_exists(trashed, NULL));
   g_cancellable_cancel(cancel);
   finish_move(text, local, 0, cancel, &error);
   g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);

@@ -211,6 +211,9 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("openRemote"))) {
     return DESKTOP_REMOTE_OPEN;
   }
+  if (zxv_equal(op, zxv_string("trashRemote"))) {
+    return DESKTOP_REMOTE_TRASH;
+  }
   if (zxv_equal(op, zxv_string("deleteRemote"))) {
     return DESKTOP_REMOTE_DELETE;
   }
@@ -559,6 +562,10 @@ zx_value desktop_request(zx_value request) {
            (!is_boolean(zxv_get(item, zxv_string("file"))) ||
             !zxv_is_number(zxv_get(item, zxv_string("size")))))) {
         return failure("protocol", "Invalid network location");
+      }
+      zx_value trash = zxv_get(item, zxv_string("canTrash"));
+      if (!zxv_equal(trash, zxv_undefined()) && !is_boolean(trash)) {
+        return failure("protocol", "Invalid remote Trash capability");
       }
       const char *dates[] = {"modified", "created", "accessed", "changed"};
       for (int j = 0; j < 4; ++j) {

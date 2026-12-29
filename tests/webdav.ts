@@ -37,6 +37,8 @@ if (
 )
   throw JSON.stringify(nested);
 const source = nested.locations[0].uri;
+if (nested.locations[0].canTrash || run({ op: "trashRemote", uri: source }).ok)
+  throw "WebDAV must refuse Trash without deleting the file";
 if (run({ op: "openRemote", uri: top.locations[0].uri }).ok) throw "Opened directory";
 if (run({ op: "openRemote", uri: "file:///etc/hosts" }).ok)
   throw "Opened local address";
@@ -120,6 +122,7 @@ const move = run({
 if (!move.ok) throw move.message;
 const afterMove = run({ op: "browseMounted", uri: copied });
 if (!afterMove.ok || afterMove.locations.length !== 0) throw "Move retained original";
+if (run({ op: "trashRemote", uri: root }).ok) throw "Trashed root";
 if (run({ op: "deleteRemote", uri: root }).ok) throw "Deleted root";
 const remove = run({ op: "deleteRemote", uri: destination.uri });
 if (!remove.ok) throw remove.message;

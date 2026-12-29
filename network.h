@@ -451,6 +451,20 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
                         "Select an item below the mount root");
     return;
   }
+  if (job->op == DESKTOP_REMOTE_TRASH) {
+    // A changed or unsupported backend must never turn Trash into deletion.
+    g_autoptr(GFileInfo) info =
+        g_file_query_info(file, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH,
+                          G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+    if (info &&
+        g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH)) {
+      g_file_trash(file, cancel, error);
+    } else if (info) {
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                          "This server cannot move the item to Trash");
+    }
+    return;
+  }
   if (job->op == DESKTOP_REMOTE_DELETE) {
     remote_tree(file, NULL, 0, cancel, error);
     return;
@@ -551,7 +565,7 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
   gboolean rename = job->op == DESKTOP_REMOTE_RENAME;
   g_autoptr(GFile) root = g_mount_get_root(mount);
   if (job->op == DESKTOP_REMOTE_COPY || job->op == DESKTOP_REMOTE_MOVE ||
-      job->op == DESKTOP_REMOTE_DELETE) {
+      job->op == DESKTOP_REMOTE_DELETE || job->op == DESKTOP_REMOTE_TRASH) {
     between_servers(job, file, root, cancel, error);
     return;
   }
@@ -619,9 +633,10 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
       return;
     }
   }
-  const char *attributes = "standard::name,standard::display-name,standard::target-uri,"
-                           "standard::type,standard::size,standard::is-symlink,time::"
-                           "modified,time::created,time::access,time::changed";
+  const char *attributes =
+      "standard::name,standard::display-name,standard::target-uri,"
+      "standard::type,standard::size,standard::is-symlink,time::"
+      "modified,time::created,time::access,time::changed,access::can-trash";
   g_autoptr(GFileEnumerator) children = g_steal_pointer(&job->cursor);
   if (!children) {
     children = g_file_enumerate_children(
@@ -856,6 +871,9 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
         put(r, item, "size",
             zx_number((double)g_file_info_get_attribute_uint64(
                 info, G_FILE_ATTRIBUTE_STANDARD_SIZE)));
+      }
+      if (g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH)) {
+        put(r, item, "canTrash", zx_boolean(TRUE));
       }
       const char *attributes[] = {
           G_FILE_ATTRIBUTE_TIME_MODIFIED, G_FILE_ATTRIBUTE_TIME_CREATED,
