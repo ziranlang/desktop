@@ -72,6 +72,10 @@ const stale = top.locations[0].revision;
 if (!expected || !stale || expected === stale) {
   throw "Missing mounted revisions";
 }
+const chmod = run({ op: "chmodRemote", uri: source, expected, mode: 0o600 });
+if (nested.locations[0].canChmod || chmod.ok || chmod.error !== "unsupported") {
+  throw "WebDAV must refuse Unix permission changes";
+}
 const invalid = run({ op: "deleteRemote", uri: source, expected: "" });
 if (invalid.ok || invalid.error !== "invalid") {
   throw JSON.stringify(invalid);

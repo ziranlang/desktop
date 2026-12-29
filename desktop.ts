@@ -69,6 +69,10 @@ export type NetworkLocation = {
   link?: boolean;
   linkTarget?: string;
   canTrash?: boolean;
+  canChmod?: boolean;
+  mode?: number;
+  uid?: number;
+  gid?: number;
   revision?: string;
   size?: number;
   modified?: number;
@@ -93,6 +97,7 @@ export type NetworkRequest =
       replace?: boolean;
     }
   | { op: "deleteRemote" | "trashRemote"; uri: string; expected?: string }
+  | { op: "chmodRemote"; uri: string; mode: number; expected: string }
   | { op: "renameRemote"; uri: string; name: string; expected?: string }
   | { op: "openRemote"; uri: string; handler?: string }
   | {

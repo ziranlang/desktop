@@ -199,6 +199,9 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("createRemoteFolder"))) {
     return DESKTOP_REMOTE_MKDIR;
   }
+  if (zxv_equal(op, zxv_string("chmodRemote"))) {
+    return DESKTOP_REMOTE_CHMOD;
+  }
   if (zxv_equal(op, zxv_string("renameRemote"))) {
     return DESKTOP_REMOTE_RENAME;
   }
@@ -364,6 +367,12 @@ zx_value desktop_request(zx_value request) {
           return failure("invalid", "Invalid network page size");
         }
       }
+    } else if (op == DESKTOP_REMOTE_CHMOD) {
+      option = zxv_get(request, zxv_string("mode"));
+      double mode = zxv_is_number(option) ? zxv_as_number(option) : -1;
+      if (!(mode >= 0 && mode <= 0777 && mode == (int)mode)) {
+        return failure("invalid", "Expected server permission bits");
+      }
     } else if (op == DESKTOP_REMOTE_OPEN) {
       option = zxv_get(request, zxv_string("handler"));
       if (!zxv_equal(option, zxv_undefined()) && !text(option, 255)) {
@@ -393,9 +402,9 @@ zx_value desktop_request(zx_value request) {
     if (op == DESKTOP_REMOTE_RENAME || op == DESKTOP_REMOTE_DELETE ||
         op == DESKTOP_REMOTE_TRASH || op == DESKTOP_REMOTE_MOVE ||
         op == DESKTOP_REMOTE_COPY || op == DESKTOP_MOVE_TO_LOCAL ||
-        op == DESKTOP_DOWNLOAD) {
+        op == DESKTOP_DOWNLOAD || op == DESKTOP_REMOTE_CHMOD) {
       zx_value expected = zxv_get(request, zxv_string("expected"));
-      if (!zxv_equal(expected, zxv_undefined())) {
+      if (op == DESKTOP_REMOTE_CHMOD || !zxv_equal(expected, zxv_undefined())) {
         if (!text(expected, 64) || zxv_length(expected) != 64) {
           return failure("invalid", "Invalid server revision");
         }
@@ -711,6 +720,25 @@ zx_value desktop_request(zx_value request) {
       if (!zxv_equal(revision, zxv_undefined()) &&
           (!text(revision, 64) || zxv_length(revision) != 64)) {
         return failure("protocol", "Invalid server revision");
+      }
+      const char *fields[] = {"mode", "uid", "gid"};
+      for (int j = 0; j < 3; j++) {
+        zx_value value = zxv_get(item, zxv_string(fields[j]));
+        if (!zxv_equal(value, zxv_undefined())) {
+          double number = zxv_is_number(value) ? zxv_as_number(value) : -1;
+          if (!(number >= 0 && number <= (j ? 4294967295.0 : 07777) &&
+                number == (unsigned)number)) {
+            return failure("protocol", "Invalid server permissions");
+          }
+        }
+      }
+      zx_value chmod = zxv_get(item, zxv_string("canChmod"));
+      if (!zxv_equal(chmod, zxv_undefined()) &&
+          (!is_boolean(chmod) || (zxv_equal(chmod, zxv_boolean(1)) &&
+                                  (zxv_equal(link, zxv_boolean(1)) ||
+                                   !zxv_is_number(zxv_get(item, zxv_string("mode"))) ||
+                                   zxv_equal(revision, zxv_undefined()))))) {
+        return failure("protocol", "Invalid server permission capability");
       }
       zx_value trash = zxv_get(item, zxv_string("canTrash"));
       if (!zxv_equal(trash, zxv_undefined()) && !is_boolean(trash)) {

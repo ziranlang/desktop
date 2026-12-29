@@ -191,6 +191,17 @@ that directory open and stages the complete file before publication. Use `upload
 
 `browseMounted` supplies a `revision` per item. Send it as `expected` when renaming, deleting, trashing, copying, moving or downloading a selection. The Linux worker uses the existing GIO 2.84.4 no-follow metadata queries and GLib checksums (LGPL-2.1-or-later) to recheck the source URI, type, link target, size and available file ID, modification time and ETag before acting. This checks the selected item only. Changes after that check or changes invisible to the backend’s metadata can still go undetected.
 
+Mounted items may include Unix `mode` (the low 12 bits), `uid` and `gid`. The Linux worker reuses GIO 2.84.4 (LGPL-2.1-or-later) to check writable attributes. Items with `canChmod` accept `chmodRemote` with `uri`, `expected` revision and `mode` from 0 through 0o777. The worker rejects links and mount roots, keeps the existing special bits, and reads the result back. It never applies changes recursively.
+
+From the Projects root, run the SFTP test with OpenSSH, GVfs, iproute2, util-linux, a private D-Bus session and unprivileged network namespaces available. The fixture creates temporary identities and a loopback-only SFTP server.
+
+```sh
+sh ziran/ziran/modules/desktop/tests/sftp.sh sh -ec '
+  gio mount "$ZX_SFTP"
+  ziran/ziran/ziran run ziran/ziran/modules/desktop/tests/sftp.ts
+  test "$(stat -c %a "$HOME/share/document.txt")" = 600'
+```
+
 Run `tests/webdav.py` with system Python, libphodav 3, PyGObject and GVfs,
 passing the Ziran runner, `run` and `tests/webdav.ts` from the Projects root.
 

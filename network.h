@@ -104,6 +104,8 @@ typedef struct {
   char *local;
   char *target_name;
   char *expected;
+  guint32 mode;
+  gboolean checked_mode, can_chmod;
   gboolean paused;
   gboolean interactive;
   guint question;
@@ -184,15 +186,23 @@ static void free_network_job(gpointer data) {
 
 #include "move.h"
 
-#define REVISION_INFO MOVE_INFO ",standard::symlink-target"
+#define REVISION_INFO                                                                  \
+  MOVE_INFO ",standard::symlink-target,unix::mode,unix::uid,unix::gid"
 
 // Bind a listing to its exact address and the identity fields the backend
 // exposes. NUL-terminated key/value pairs distinguish absent and empty values.
 static char *server_revision(const char *uri, GFileInfo *info) {
-  static const char *const keys[] = {
-      "standard::type", "standard::is-symlink", "standard::symlink-target",
-      "standard::size", "etag::value",          "id::file",
-      "time::modified", "time::modified-usec"};
+  static const char *const keys[] = {"standard::type",
+                                     "standard::is-symlink",
+                                     "standard::symlink-target",
+                                     "standard::size",
+                                     "etag::value",
+                                     "id::file",
+                                     "time::modified",
+                                     "time::modified-usec",
+                                     "unix::mode",
+                                     "unix::uid",
+                                     "unix::gid"};
   g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
   g_checksum_update(sum, (const guchar *)uri, strlen(uri) + 1);
   for (guint i = 0; i < G_N_ELEMENTS(keys); i++) {
@@ -850,6 +860,60 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
   }
 }
 
+static gboolean supports_permissions(GFile *file, GCancellable *cancel) {
+  g_autoptr(GFileAttributeInfoList) attributes =
+      g_file_query_settable_attributes(file, cancel, NULL);
+  const GFileAttributeInfo *mode =
+      attributes
+          ? g_file_attribute_info_list_lookup(attributes, G_FILE_ATTRIBUTE_UNIX_MODE)
+          : NULL;
+  return mode && mode->type == G_FILE_ATTRIBUTE_TYPE_UINT32;
+}
+
+static void change_permissions(NetworkJob *job, GFile *file, GCancellable *cancel,
+                               GError **error) {
+  if (!supports_permissions(file, cancel)) {
+    if (!g_cancellable_set_error_if_cancelled(cancel, error)) {
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                          "This server cannot change permissions");
+    }
+    return;
+  }
+  g_autoptr(GFileInfo) info = transfer_info(job, file, 0, cancel, error);
+  if (!info) {
+    return;
+  }
+  GFileType type = g_file_info_get_file_type(info);
+  if (mounted_link(info) ||
+      (type != G_FILE_TYPE_DIRECTORY && type != G_FILE_TYPE_REGULAR) ||
+      !g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_UNIX_MODE)) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                        "Select a server file or folder with Unix permissions");
+    return;
+  }
+  guint32 previous = g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_UNIX_MODE);
+  guint32 requested = (previous & 07000) | job->mode;
+  if ((previous & 07777) == requested) {
+    return;
+  }
+  if (!g_file_set_attribute_uint32(file, G_FILE_ATTRIBUTE_UNIX_MODE, requested,
+                                   G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel,
+                                   error)) {
+    return;
+  }
+  g_autoptr(GFileInfo) result =
+      g_file_query_info(file, "standard::type,standard::is-symlink,unix::mode",
+                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+  if (result && (mounted_link(result) || g_file_info_get_file_type(result) != type ||
+                 !g_file_info_has_attribute(result, G_FILE_ATTRIBUTE_UNIX_MODE) ||
+                 (g_file_info_get_attribute_uint32(result, G_FILE_ATTRIBUTE_UNIX_MODE) &
+                  07777) != requested)) {
+    g_set_error_literal(
+        error, G_IO_ERROR, G_IO_ERROR_FAILED,
+        "Could not verify the new permissions. Refresh the folder to check them.");
+  }
+}
+
 static void between_servers(NetworkJob *job, GFile *file, GFile *root,
                             GCancellable *cancel, GError **error) {
   g_autoptr(GFile) parent = g_file_get_parent(file);
@@ -857,6 +921,10 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
       (!g_file_equal(parent, root) && !g_file_has_prefix(parent, root))) {
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                         "Select an item below the mount root");
+    return;
+  }
+  if (job->op == DESKTOP_REMOTE_CHMOD) {
+    change_permissions(job, file, cancel, error);
     return;
   }
   if (job->op == DESKTOP_REMOTE_TRASH) {
@@ -1092,7 +1160,8 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
   gboolean rename = job->op == DESKTOP_REMOTE_RENAME;
   g_autoptr(GFile) root = g_mount_get_root(mount);
   if (job->op == DESKTOP_REMOTE_COPY || job->op == DESKTOP_REMOTE_MOVE ||
-      job->op == DESKTOP_REMOTE_DELETE || job->op == DESKTOP_REMOTE_TRASH) {
+      job->op == DESKTOP_REMOTE_DELETE || job->op == DESKTOP_REMOTE_TRASH ||
+      job->op == DESKTOP_REMOTE_CHMOD) {
     between_servers(job, file, root, cancel, error);
     return;
   }
@@ -1239,6 +1308,11 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
               "This folder exceeds the remote listing limit of 16384 items");
           break;
         }
+        if (!job->checked_mode &&
+            g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_UNIX_MODE)) {
+          job->can_chmod = supports_permissions(file, cancel);
+          job->checked_mode = TRUE;
+        }
         g_object_set_data_full(G_OBJECT(info), "revision",
                                server_revision(child_uri, info), g_free);
         g_ptr_array_add(items, g_object_ref(info));
@@ -1301,7 +1375,7 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
          op == DESKTOP_REMOTE_TRASH || op == DESKTOP_REMOTE_MOVE ||
          op == DESKTOP_REMOTE_COPY || op == DESKTOP_MOVE_TO_LOCAL ||
          op == DESKTOP_DOWNLOAD || op == DESKTOP_VERIFY_DOWNLOAD ||
-         op == DESKTOP_VERIFY_REMOTE_COPY)) {
+         op == DESKTOP_VERIFY_REMOTE_COPY || op == DESKTOP_REMOTE_CHMOD)) {
       expected = checked_text(r, location.heap->items[1], 64);
       if (!expected || strlen(expected) != 64 ||
           strspn(expected, "0123456789abcdef") != 64) {
@@ -1365,7 +1439,15 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       }
       option = option.heap->items[0];
     }
-    if (op == DESKTOP_MOUNTED_BROWSE && option.type != ZX_VOID) {
+    if (op == DESKTOP_REMOTE_CHMOD) {
+      if (!job->expected || option.type != ZX_NUMBER ||
+          !(option.number >= 0 && option.number <= 0777 &&
+            option.number == (int)option.number)) {
+        free_network_job(job);
+        return status(r, "invalid", "Expected a server revision and permission bits");
+      }
+      job->mode = (guint32)option.number;
+    } else if (op == DESKTOP_MOUNTED_BROWSE && option.type != ZX_VOID) {
       if (option.type != ZX_NUMBER || !(option.number >= 1 && option.number <= 16384 &&
                                         option.number == (int)option.number)) {
         free_network_job(job);
@@ -1503,6 +1585,8 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       next->op = finished->op;
       next->uri = g_steal_pointer(&finished->uri);
       next->page_size = finished->page_size;
+      next->checked_mode = finished->checked_mode;
+      next->can_chmod = finished->can_chmod;
       next->cursor = g_steal_pointer(&finished->cursor);
       desktop->network = g_task_new(NULL, g_task_get_cancellable(previous), NULL, NULL);
       g_task_set_task_data(desktop->network, next, free_network_job);
@@ -1563,6 +1647,26 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
         put(r, item, "size",
             zx_number((double)g_file_info_get_attribute_uint64(
                 info, G_FILE_ATTRIBUTE_STANDARD_SIZE)));
+      }
+      if (finished->op == DESKTOP_MOUNTED_BROWSE) {
+        if (g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_UNIX_MODE)) {
+          guint32 mode =
+              g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_UNIX_MODE);
+          put(r, item, "mode", zx_number(mode & 07777));
+          if (finished->can_chmod && !link) {
+            put(r, item, "canChmod", zx_boolean(TRUE));
+          }
+        }
+        if (g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_UNIX_UID)) {
+          put(r, item, "uid",
+              zx_number(
+                  g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_UNIX_UID)));
+        }
+        if (g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_UNIX_GID)) {
+          put(r, item, "gid",
+              zx_number(
+                  g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_UNIX_GID)));
+        }
       }
       if (g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH)) {
         put(r, item, "canTrash", zx_boolean(TRUE));
