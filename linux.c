@@ -439,11 +439,11 @@ static int display_size(int size, int *whole) {
   return (int)ceil(size * scale);
 }
 
-static ZxValue icon(Desktop *desktop, const char *mime, int size) {
+static ZxValue icon(Desktop *desktop, const char *mime, const char *theme, int size) {
   if (!toolkit()) {
     return status(desktop->runtime, "unavailable", "No system icon theme display");
   }
-  GIcon *name = g_content_type_get_icon(mime);
+  GIcon *name = theme ? g_themed_icon_new(theme) : g_content_type_get_icon(mime);
   /* Themes draw some icons for a size at a whole scale, such as 16 at 2. */
   int whole, pixels_wide = display_size(size, &whole);
   GtkIconInfo *info = gtk_icon_theme_lookup_by_gicon_for_scale(
@@ -642,7 +642,7 @@ static ZxValue file_request(Desktop *desktop, int fd, const char *path,
     mime = g_content_type_guess(path, prefix, (gsize)count, NULL);
   }
   ZxValue result = op == DESKTOP_ICON
-                       ? icon(desktop, mime, (int)option.number)
+                       ? icon(desktop, mime, NULL, (int)option.number)
                        : application(r, op, mime, path, FALSE, option,
                                      desktop->full_root && S_ISREG(st.st_mode));
   g_free(mime);
@@ -910,7 +910,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_MOVE_TO_SERVER &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_THEME_ICON &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -958,6 +958,19 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
       }
     }
     return zx_number(flags);
+  }
+  if (op == DESKTOP_THEME_ICON) {
+    g_autofree char *name = checked_text(r, location, 255);
+    if (!name || !*name ||
+        strspn(name,
+               "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") !=
+            strlen(name) ||
+        args[3].number || option.type != ZX_NUMBER ||
+        !(option.number >= 1 && option.number <= DESKTOP_MAX_SIZE &&
+          option.number == (int)option.number)) {
+      return status(r, "invalid", "Invalid theme icon name or size");
+    }
+    return icon(desktop, NULL, name, (int)option.number);
   }
   if (op == DESKTOP_RELEASE) {
     return release_image(desktop, option);

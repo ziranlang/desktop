@@ -100,6 +100,9 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("volumes"))) {
     return DESKTOP_VOLUMES;
   }
+  if (zxv_equal(op, zxv_string("themeIcon"))) {
+    return DESKTOP_THEME_ICON;
+  }
   if (zxv_equal(op, zxv_string("icon"))) {
     return DESKTOP_ICON;
   }
@@ -305,7 +308,15 @@ zx_value desktop_request(zx_value request) {
   zx_value uri = zxv_get(request, zxv_string("uri"));
   zx_value option = zxv_undefined();
   int link = !zxv_equal(uri, zxv_undefined());
-  if (op >= DESKTOP_WINDOWS_POLL && op <= DESKTOP_WINDOWS_POLL_TABS) {
+  if (op == DESKTOP_THEME_ICON) {
+    path = zxv_get(request, zxv_string("name"));
+    option = zxv_get(request, zxv_string("size"));
+    double size = zxv_is_number(option) ? zxv_as_number(option) : 0;
+    if (link || !text(path, 255) ||
+        !(size >= 1 && size <= DESKTOP_MAX_SIZE && size == (int)size)) {
+      return failure("invalid", "Expected a theme icon name and size");
+    }
+  } else if (op >= DESKTOP_WINDOWS_POLL && op <= DESKTOP_WINDOWS_POLL_TABS) {
     if (link || !zxv_equal(path, zxv_undefined())) {
       return failure("invalid", "Unexpected window location");
     }
@@ -512,7 +523,7 @@ zx_value desktop_request(zx_value request) {
          !zxv_equal(method, zxv_string("ShowItemProperties")))) {
       return failure("protocol", "Invalid file manager response");
     }
-  } else if (op >= DESKTOP_NETWORK_BROWSE) {
+  } else if (op >= DESKTOP_NETWORK_BROWSE && op != DESKTOP_THEME_ICON) {
     zx_value items = zxv_get(reply, zxv_string("locations"));
     if (!is_boolean(zxv_get(reply, zxv_string("pending"))) || !zxv_is_array(items) ||
         zxv_length(items) > 16384) {
@@ -601,7 +612,7 @@ zx_value desktop_request(zx_value request) {
        !valid_list(zxv_get(reply, zxv_string("volumes")), 1))) {
     return failure("protocol", "Invalid volume list");
   }
-  if (op == DESKTOP_ICON || op == DESKTOP_THUMBNAIL) {
+  if (op == DESKTOP_ICON || op == DESKTOP_THUMBNAIL || op == DESKTOP_THEME_ICON) {
     zx_value id = zxv_get(reply, zxv_string("image"));
     if (!zxv_is_number(id)) {
       return failure("protocol", "Missing artwork handle");

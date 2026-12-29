@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Look up named icons in the Linux desktop theme.
 - Return the original pixel dimensions with Linux thumbnails.
 - Stream mounted directories in cancellable pages without a total entry limit.
 - Report available timestamps for files and folders on mounted servers.

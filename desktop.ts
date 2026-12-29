@@ -127,7 +127,7 @@ export type DesktopRequest =
   | ({ op: "setDefault"; handler: string } & DesktopLocation)
   | { op: "newWindow"; uri: string }
   | { op: "terminal" | "newWindow"; path: string }
-  | { op: "icon" | "thumbnail"; path: string; size: number }
+  | ArtworkRequest
   | { op: "release"; image: ImageHandle };
 export type HandlerResult = {
   ok: true;
@@ -181,11 +181,10 @@ export const recentFiles = desktop_request as (request: {
 export const desktopCapabilities = desktop_capabilities as () => DesktopCapabilities;
 /** No key, pointer, window or application information is collected. */
 export const desktopActivity = desktop_activity as () => DesktopActivity | DesktopError;
-export const desktopArtwork = desktop_request as (request: {
-  op: "icon" | "thumbnail";
-  path: string;
-  size: number;
-}) => ArtworkResult | DesktopError;
+export type ArtworkRequest =
+  | { op: "icon" | "thumbnail"; path: string; size: number }
+  | { op: "themeIcon"; name: string; size: number };
+export const desktopArtwork = desktop_request as (request: ArtworkRequest) => ArtworkResult | DesktopError;
 export const desktopHandlers = desktop_request as (
   request: { op: "handlers" } & DesktopLocation
 ) => HandlerResult | DesktopError;
