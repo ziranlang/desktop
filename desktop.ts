@@ -84,6 +84,7 @@ export type NetworkRequest =
       uri: string;
       destination: string;
       name?: string;
+      direct?: boolean;
       verify?: boolean;
       merge?: boolean;
       interactive?: boolean;
@@ -96,6 +97,7 @@ export type NetworkRequest =
       uri: string;
       directory: string;
       name?: string;
+      direct?: boolean;
       verify?: boolean;
       merge?: boolean;
       interactive?: boolean;
@@ -106,6 +108,7 @@ export type NetworkRequest =
       uri: string;
       source: string;
       name?: string;
+      direct?: boolean;
       verify?: boolean;
       merge?: boolean;
       interactive?: boolean;

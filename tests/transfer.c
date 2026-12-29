@@ -113,7 +113,7 @@ int main(void) {
   g_assert_nonnull(error);
   g_clear_error(&error);
   g_assert_cmpuint(transferred_bytes(&progress), ==, 45);
-  NetworkJob merge = {.merge = TRUE};
+  NetworkJob merge = {.merge = TRUE, .direct = TRUE};
   g_assert_cmpint(mkdirat(home, "Merged", 0700), ==, 0);
   g_assert_cmpint(mkdirat(home, "Merged/Board", 0700), ==, 0);
   g_assert_cmpint(mkdirat(home, "Merged/Board/Keep", 0700), ==, 0);

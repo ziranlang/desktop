@@ -135,7 +135,13 @@ const alternate = run({ op: "openRemote", uri: source, handler: "alternate.deskt
 if (!alternate.ok) {
   throw alternate.message;
 }
-let copy = desktopNetwork({ verify: true, op: "download", uri: source, directory });
+let copy = desktopNetwork({
+  direct: true,
+  verify: true,
+  op: "download",
+  uri: source,
+  directory
+});
 // A small transfer may finish before the pause request reaches the worker.
 if (copy.ok && copy.pending) {
   copy = desktopNetwork({ op: "pollNetwork", paused: true });
@@ -169,7 +175,16 @@ const conflict = run({ op: "download", uri: source, directory });
 if (conflict.ok || !conflict.replaceable || conflict.error !== "exists") {
   throw "Expected a download conflict";
 }
-if (!run({ op: "download", uri: source, directory, replace: true, verify: true }).ok) {
+if (
+  !run({
+    op: "download",
+    uri: source,
+    directory,
+    direct: true,
+    replace: true,
+    verify: true
+  }).ok
+) {
   throw "Replace download failed";
 }
 if (run({ op: "download", uri: source, directory, replace: true, merge: true }).ok) {
@@ -202,7 +217,7 @@ if (run({ op: "createRemoteFolder", uri: root, name: "../outside" }).ok) {
   throw "Invalid name accepted";
 }
 const local = directory + "/file name.txt";
-const put = run({ verify: true, op: "upload", uri: root, source: local });
+const put = run({ direct: true, verify: true, op: "upload", uri: root, source: local });
 if (!put.ok) {
   throw put.message;
 }
@@ -212,7 +227,16 @@ if (put.transferred !== 11) {
 if (run({ op: "upload", uri: root, source: local }).ok) {
   throw "Upload replaced file";
 }
-if (!run({ op: "upload", uri: root, source: local, replace: true, verify: true }).ok) {
+if (
+  !run({
+    op: "upload",
+    uri: root,
+    source: local,
+    direct: true,
+    replace: true,
+    verify: true
+  }).ok
+) {
   throw "Replace upload failed";
 }
 if (
@@ -291,6 +315,7 @@ if (offer.ok || !offer.mergeable || offer.error !== "exists") {
   throw "Missing merge offer";
 }
 const duplicate = run({
+  direct: true,
   merge: true,
   verify: true,
   op: "copyRemote",

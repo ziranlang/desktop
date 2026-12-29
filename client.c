@@ -563,6 +563,16 @@ zx_value desktop_request(zx_value request) {
       }
       option = pair;
     }
+    zx_value direct = zxv_get(request, zxv_string("direct"));
+    if (!zxv_equal(direct, zxv_undefined()) && !is_boolean(direct)) {
+      return failure("invalid", "Expected a direct transfer flag");
+    }
+    if (zxv_equal(direct, zxv_boolean(1))) {
+      zx_value wrapped = zxv_array();
+      zxv_set(wrapped, zxv_number(0), option);
+      zxv_set(wrapped, zxv_number(1), direct);
+      option = wrapped;
+    }
   }
   if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD || op == DESKTOP_REMOTE_COPY) {
     zx_value verify = zxv_get(request, zxv_string("verify"));

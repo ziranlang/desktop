@@ -119,6 +119,7 @@ typedef struct {
   GdkPixbuf *preview;
   int width, height;
   gboolean verify;
+  gboolean direct;
   guint page_size;
   GFileEnumerator *cursor;
   int fd;
@@ -238,8 +239,8 @@ static gboolean answer_child(NetworkJob *job, double id, const char *answer) {
   return valid;
 }
 
-/* Keep the receiving directory open while the remote read is pending. Only
- * publish a complete file and require explicit consent for replacement. */
+/* Keep the receiving directory open while the remote read is pending. Always
+ * stage replacements and require explicit consent before publishing them. */
 static void download_item(NetworkJob *job, GFile *file, int folder, unsigned depth,
                           const char *target_name, GCancellable *cancel,
                           GError **error) {
@@ -361,7 +362,9 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
     return;
   }
   g_autofree char *uuid = g_uuid_string_random();
-  g_autofree char *stage = g_strconcat(".zx-download-", uuid, NULL);
+  gboolean direct = job->direct && !overwrite;
+  g_autofree char *stage =
+      direct ? g_strdup(name) : g_strconcat(".zx-download-", uuid, NULL);
   int fd = openat(folder, stage, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
   if (fd < 0) {
     g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(errno),
@@ -412,6 +415,8 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
     } else {
       ours = FALSE;
     }
+  } else if (!issue && !*error && direct) {
+    ours = FALSE;
   } else if (!issue && !*error && linkat(folder, stage, folder, name, 0)) {
     issue = errno;
   }
@@ -517,6 +522,46 @@ static gboolean publish_file(NetworkJob *job, GFile *stage, GFile *target,
   return g_file_move(stage, target, flags, cancel, NULL, NULL, error);
 }
 
+/* Direct transfers exclusively create the final name. Replacements must still
+ * be staged until the previous file has been rechecked. */
+static GFile *transfer_output(NetworkJob *job, GFile *folder, GFile *target,
+                              unsigned depth, GFileInfo *replacement,
+                              const char *prefix) {
+  if (job->direct && !replacement && !(job->replace && !depth)) {
+    return g_object_ref(target);
+  }
+  g_autofree char *uuid = g_uuid_string_random();
+  g_autofree char *name = g_strconcat(prefix, uuid, NULL);
+  return g_file_get_child(folder, name);
+}
+
+static void finish_output(NetworkJob *job, GFileOutputStream *out, GFile *stage,
+                          GFile *target, unsigned depth, GFileInfo *replacement,
+                          GCancellable *cancel, GError **error) {
+  gboolean closed =
+      g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
+  if (stage != target) {
+    if (*error ||
+        !publish_file(job, stage, target, depth, replacement, cancel, error)) {
+      g_file_delete(stage, NULL, NULL);
+    }
+    return;
+  }
+  if (!*error) {
+    return;
+  }
+  /* Never remove a replacement that arrived during a failed direct write. */
+  g_autofree char *etag = closed ? g_file_output_stream_get_etag(out) : NULL;
+  g_autoptr(GFileInfo) current = move_info(target, NULL, NULL);
+  if (etag && current && !g_strcmp0(etag, g_file_info_get_etag(current)) &&
+      g_file_delete(target, NULL, NULL)) {
+    return;
+  }
+  if (current) {
+    g_prefix_error(error, "An incomplete destination may remain. ");
+  }
+}
+
 /* Existing directories require explicit consent. Never reuse a link or
  * overwrite a file, including when a child changes type mid-transfer. */
 static gboolean prepare_folder(NetworkJob *job, GFile *target, GCancellable *cancel,
@@ -613,9 +658,8 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
     return;
   }
   /* Read the verified descriptor even if the original pathname changes. */
-  g_autofree char *uuid = g_uuid_string_random();
-  g_autofree char *name = g_strconcat(".zx-upload-", uuid, NULL);
-  g_autoptr(GFile) stage = g_file_get_child(directory, name);
+  g_autoptr(GFile) stage =
+      transfer_output(job, directory, target, depth, replacement, ".zx-upload-");
   g_autoptr(GFileOutputStream) out =
       g_file_create(stage, G_FILE_CREATE_NONE, cancel, error);
   if (!out) {
@@ -642,10 +686,7 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
     }
     record_bytes(job, count);
   }
-  g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
-  if (*error || !publish_file(job, stage, target, depth, replacement, cancel, error)) {
-    g_file_delete(stage, NULL, NULL);
-  }
+  finish_output(job, out, stage, target, depth, replacement, cancel, error);
 }
 
 static gboolean mounted_link(GFileInfo *info) {
@@ -725,9 +766,8 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
       return;
     }
     g_autoptr(GFile) folder = g_file_get_parent(target);
-    g_autofree char *uuid = g_uuid_string_random();
-    g_autofree char *name = g_strconcat(".zx-copy-", uuid, NULL);
-    g_autoptr(GFile) stage = g_file_get_child(folder, name);
+    g_autoptr(GFile) stage =
+        transfer_output(job, folder, target, depth, replacement, ".zx-copy-");
     g_autoptr(GFileInputStream) input = g_file_read(source, cancel, error);
     if (!input) {
       return;
@@ -748,11 +788,7 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
       record_bytes(job, count);
     }
     g_input_stream_close(G_INPUT_STREAM(input), cancel, *error ? NULL : error);
-    g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
-    if (*error ||
-        !publish_file(job, stage, target, depth, replacement, cancel, error)) {
-      g_file_delete(stage, NULL, NULL);
-    }
+    finish_output(job, out, stage, target, depth, replacement, cancel, error);
   }
   if (!target) {
     g_file_delete(source, cancel, error);
@@ -1215,6 +1251,14 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
                                            : DESKTOP_REMOTE_COPY;
     }
     job->op = op;
+    if (option.type == ZX_ARRAY && option.heap->length == 2 &&
+        option.heap->items[1].type == ZX_BOOLEAN && option.heap->items[1].number &&
+        (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD || op == DESKTOP_REMOTE_COPY ||
+         op == DESKTOP_REMOTE_MOVE || op == DESKTOP_MOVE_TO_LOCAL ||
+         op == DESKTOP_MOVE_TO_SERVER)) {
+      job->direct = TRUE;
+      option = option.heap->items[0];
+    }
     if (option.type == ZX_ARRAY && option.heap->length == 3 &&
         ((option.heap->items[2].type == ZX_BOOLEAN && option.heap->items[2].number) ||
          (option.heap->items[2].type == ZX_NUMBER &&

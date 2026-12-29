@@ -187,11 +187,16 @@ and reports an error for larger folders. A symbolic link has `link` and, when pr
 
 `desktopNetwork({op: "download", uri, directory})` saves a regular file or folder tree
 under its existing name in an absolute local directory. The worker holds
-that directory open and stages the complete file before publication. Use `upload` with a destination folder `uri` and absolute local `source` to upload a file or folder tree. The provider stages the upload in the selected folder before moving it into place. `createRemoteFile` and `createRemoteFolder` accept the parent `uri` and a single `name`. `renameRemote` takes the item `uri` and a new `name` in the same folder. Uploads and renames require native server moves for publication. Renames always require an unused name. All requests share the network poll and cancellation API.
+that directory open and stages the complete file before publication. Use `upload` with a destination folder `uri` and absolute local `source` to upload a file or folder tree. The provider stages the upload in the selected folder before moving it into place. `createRemoteFile` and `createRemoteFolder` accept the parent `uri` and a single `name`. `renameRemote` takes the item `uri` and a new `name` in the same folder. Staged uploads and renames require native server moves for publication. Renames always require an unused name. All requests share the network poll and cancellation API.
 Run `tests/webdav.py` with system Python, libphodav 3, PyGObject and GVfs,
 passing the Ziran runner, `run` and `tests/webdav.ts` from the Projects root.
 
 Pass `paused: true` with `pollNetwork` to suspend a streaming transfer at its next file or buffer boundary. Use `paused: false` to resume. A plain poll leaves the state unchanged. Cancellation wakes suspended workers. Verification, native server moves and final publication can finish once copying ends.
+
+Set `direct: true` to create new files directly at their destination on uploads,
+downloads, server copies and streamed moves. This also applies to nested files.
+Replacements still stage. A server can expose unfinished data. If a direct write
+fails without a matching server entity tag, the partial file may remain.
 
 During uploads, downloads and server copies, `transferred` reports bytes written so far across the entire item, including nested files. It excludes verification reads and is absent until the first write. Completion still requires a successful final poll.
 
@@ -209,4 +214,4 @@ Folder transfers include hidden files and empty directories. They merge only on 
 
 Mounted entries advertise `canTrash` when GIO supports it. `trashRemote` takes the item `uri`, rechecks support and sends a Trash request to the server. It rejects mount roots and never switches to permanent deletion.
 
-Use `copyRemote` or `moveRemote` with the source `uri` and a mounted folder `destination`. Copy streams each regular file through a staging file. Move uses a native server move unless you explicitly merge existing directories. A merge verifies each copied file before removing its source. Both reject a destination inside the source. `deleteRemote` removes a selected `uri` and its children permanently. Confirm with the user before submitting it. A cancelled or failed deletion may have already removed some children. These operations reject mount roots.
+Use `copyRemote` or `moveRemote` with the source `uri` and a mounted folder `destination`. Copy uses a staging file by default. Move uses a native server move unless you explicitly merge existing directories. A merge verifies each copied file before removing its source. Both reject a destination inside the source. `deleteRemote` removes a selected `uri` and its children permanently. Confirm with the user before submitting it. A cancelled or failed deletion may have already removed some children. These operations reject mount roots.
