@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check selected server items for changes before renames, removal and transfers.
+
 - Allow direct transfers of new files to, from and between mounted servers.
 - Receive supported server addresses in desktop file manager requests and identify server mounts with local FUSE paths.
 - Set the default desktop application for a known file type from a server document.

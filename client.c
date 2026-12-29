@@ -390,6 +390,22 @@ zx_value desktop_request(zx_value request) {
         return failure("invalid", "Expected an absolute local path");
       }
     }
+    if (op == DESKTOP_REMOTE_RENAME || op == DESKTOP_REMOTE_DELETE ||
+        op == DESKTOP_REMOTE_TRASH || op == DESKTOP_REMOTE_MOVE ||
+        op == DESKTOP_REMOTE_COPY || op == DESKTOP_MOVE_TO_LOCAL ||
+        op == DESKTOP_DOWNLOAD) {
+      zx_value expected = zxv_get(request, zxv_string("expected"));
+      if (!zxv_equal(expected, zxv_undefined())) {
+        if (!text(expected, 64) || zxv_length(expected) != 64) {
+          return failure("invalid", "Invalid server revision");
+        }
+        // Older providers reject a non-string address before doing any I/O.
+        zx_value source = zxv_array();
+        zxv_set(source, zxv_number(0), uri);
+        zxv_set(source, zxv_number(1), expected);
+        uri = source;
+      }
+    }
   } else if (op >= DESKTOP_INSPECT_LAUNCHER) {
     if (link || !text(path, 16383) || zxv_char_code(path, 0) != '/') {
       return failure("invalid", "Expected a local launcher");
@@ -690,6 +706,11 @@ zx_value desktop_request(zx_value request) {
           (!zxv_equal(target, zxv_undefined()) &&
            (!zxv_equal(link, zxv_boolean(1)) || !text(target, 8192)))) {
         return failure("protocol", "Invalid server link");
+      }
+      zx_value revision = zxv_get(item, zxv_string("revision"));
+      if (!zxv_equal(revision, zxv_undefined()) &&
+          (!text(revision, 64) || zxv_length(revision) != 64)) {
+        return failure("protocol", "Invalid server revision");
       }
       zx_value trash = zxv_get(item, zxv_string("canTrash"));
       if (!zxv_equal(trash, zxv_undefined()) && !is_boolean(trash)) {

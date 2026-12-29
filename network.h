@@ -103,6 +103,7 @@ typedef struct {
   char *name;
   char *local;
   char *target_name;
+  char *expected;
   gboolean paused;
   gboolean interactive;
   guint question;
@@ -175,12 +176,70 @@ static void free_network_job(gpointer data) {
   g_free(job->excerpt);
   g_free(job->local);
   g_free(job->target_name);
+  g_free(job->expected);
   g_free(job->name);
   free(job->uri);
   g_free(job);
 }
 
 #include "move.h"
+
+#define REVISION_INFO MOVE_INFO ",standard::symlink-target"
+
+// Bind a listing to its exact address and the identity fields the backend
+// exposes. NUL-terminated key/value pairs distinguish absent and empty values.
+static char *server_revision(const char *uri, GFileInfo *info) {
+  static const char *const keys[] = {
+      "standard::type", "standard::is-symlink", "standard::symlink-target",
+      "standard::size", "etag::value",          "id::file",
+      "time::modified", "time::modified-usec"};
+  g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
+  g_checksum_update(sum, (const guchar *)uri, strlen(uri) + 1);
+  for (guint i = 0; i < G_N_ELEMENTS(keys); i++) {
+    g_autofree char *value = g_file_info_get_attribute_as_string(info, keys[i]);
+    if (value) {
+      g_checksum_update(sum, (const guchar *)keys[i], strlen(keys[i]) + 1);
+      g_checksum_update(sum, (const guchar *)value, strlen(value) + 1);
+    }
+  }
+  return g_strdup(g_checksum_get_string(sum));
+}
+
+static gboolean selected_revision(NetworkJob *job, GFileInfo *info, GError **error) {
+  if (!job->expected) {
+    return TRUE;
+  }
+  g_autofree char *actual = server_revision(job->uri, info);
+  if (strcmp(job->expected, actual)) {
+    g_set_error_literal(
+        error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
+        "The server item changed. Refresh the folder and select it again.");
+    return FALSE;
+  }
+  return TRUE;
+}
+
+static GFileInfo *transfer_info(NetworkJob *job, GFile *file, unsigned depth,
+                                GCancellable *cancel, GError **error) {
+  gboolean check = !depth && job->expected;
+  GFileInfo *info = g_file_query_info(
+      file,
+      check ? REVISION_INFO : "standard::type,standard::size,standard::is-symlink",
+      G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+  if (info && check && !selected_revision(job, info, error)) {
+    g_clear_object(&info);
+  }
+  return info;
+}
+
+static gboolean recheck_source(NetworkJob *job, GFile *file, GCancellable *cancel,
+                               GError **error) {
+  if (!job->expected) {
+    return TRUE;
+  }
+  g_autoptr(GFileInfo) info = transfer_info(job, file, 0, cancel, error);
+  return info != NULL;
+}
 
 /* Only the worker uses decisions. A blank name retains the source on a move.
  * Keys are original server children (destination for uploads and remote copies,
@@ -255,9 +314,7 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
                         "Invalid remote filename");
     return;
   }
-  g_autoptr(GFileInfo) info =
-      g_file_query_info(file, "standard::type,standard::size,standard::is-symlink",
-                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+  g_autoptr(GFileInfo) info = transfer_info(job, file, depth, cancel, error);
   if (!info) {
     return;
   }
@@ -459,6 +516,11 @@ static gboolean regular_file(GFile *file, GCancellable *cancel) {
   return server_type(file, cancel, G_FILE_TYPE_REGULAR);
 }
 
+static gboolean mounted_link(GFileInfo *info) {
+  return g_file_info_get_file_type(info) == G_FILE_TYPE_SYMBOLIC_LINK ||
+         g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK);
+}
+
 /* NULL without an error means the user skipped the item. */
 static GFile *remote_child(NetworkJob *job, GFile *target, gboolean directory,
                            GFileInfo **replacement, GCancellable *cancel,
@@ -471,7 +533,7 @@ static GFile *remote_child(NetworkJob *job, GFile *target, gboolean directory,
     g_clear_error(error);
     return g_object_ref(target);
   }
-  gboolean link = g_file_info_get_is_symlink(existing);
+  gboolean link = mounted_link(existing);
   GFileType type = g_file_info_get_file_type(existing);
   if (directory && !link && type == G_FILE_TYPE_DIRECTORY) {
     return g_object_ref(target);
@@ -689,11 +751,6 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
   finish_output(job, out, stage, target, depth, replacement, cancel, error);
 }
 
-static gboolean mounted_link(GFileInfo *info) {
-  return g_file_info_get_file_type(info) == G_FILE_TYPE_SYMBOLIC_LINK ||
-         g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK);
-}
-
 /* A NULL destination means explicit permanent removal. Walk only actual
  * directory children, and never follow a link while recursing. */
 static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned depth,
@@ -701,9 +758,7 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
   if (!transfer_ready_for_io(job, cancel, error)) {
     return;
   }
-  g_autoptr(GFileInfo) info =
-      g_file_query_info(source, "standard::type,standard::size,standard::is-symlink",
-                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+  g_autoptr(GFileInfo) info = transfer_info(job, source, depth, cancel, error);
   if (!info) {
     return;
   }
@@ -807,12 +862,14 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
   if (job->op == DESKTOP_REMOTE_TRASH) {
     // A changed or unsupported backend must never turn Trash into deletion.
     g_autoptr(GFileInfo) info =
-        g_file_query_info(file, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH,
+        g_file_query_info(file, REVISION_INFO ",access::can-trash",
                           G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
-    if (info &&
-        g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH)) {
+    if (!info || !selected_revision(job, info, error)) {
+      return;
+    }
+    if (g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH)) {
       g_file_trash(file, cancel, error);
-    } else if (info) {
+    } else {
       g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
                           "This server cannot move the item to Trash");
     }
@@ -856,7 +913,9 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
   }
   const gboolean moving = job->op == DESKTOP_REMOTE_MOVE;
   if (moving && !(job->merge && job->mergeable)) {
-    publish_file(job, file, target, 0, NULL, cancel, error);
+    if (recheck_source(job, file, cancel, error)) {
+      publish_file(job, file, target, 0, NULL, cancel, error);
+    }
   } else {
     remote_tree(job, file, target, 0, cancel, error);
     if (!*error && (moving || job->verify)) {
@@ -1079,7 +1138,9 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
   GFileCopyFlags flags =
       G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS;
   if (rename) {
-    g_file_move(file, target, flags, cancel, NULL, NULL, error);
+    if (recheck_source(job, file, cancel, error)) {
+      g_file_move(file, target, flags, cancel, NULL, NULL, error);
+    }
     return;
   }
   upload_item(job, job->fd, directory, target, 0, cancel, error);
@@ -1119,10 +1180,8 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
     }
   }
   const char *attributes =
-      "standard::name,standard::display-name,standard::target-uri,"
-      "standard::type,standard::size,standard::is-symlink,standard::symlink-target,"
-      "time::"
-      "modified,time::created,time::access,time::changed,access::can-trash";
+      "standard::name,standard::display-name,standard::target-uri," REVISION_INFO
+      ",time::created,time::access,time::changed,access::can-trash";
   g_autoptr(GFileEnumerator) children = g_steal_pointer(&job->cursor);
   if (!children) {
     children = g_file_enumerate_children(
@@ -1180,6 +1239,8 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
               "This folder exceeds the remote listing limit of 16384 items");
           break;
         }
+        g_object_set_data_full(G_OBJECT(info), "revision",
+                               server_revision(child_uri, info), g_free);
         g_ptr_array_add(items, g_object_ref(info));
         if (job->page_size && items->len == job->page_size) {
           job->cursor = g_steal_pointer(&children);
@@ -1234,6 +1295,20 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     if (desktop->network) {
       return status(r, "limit", "Finish the current network search first");
     }
+    g_autofree char *expected = NULL;
+    if (location.type == ZX_ARRAY && location.heap->length == 2 &&
+        (op == DESKTOP_REMOTE_RENAME || op == DESKTOP_REMOTE_DELETE ||
+         op == DESKTOP_REMOTE_TRASH || op == DESKTOP_REMOTE_MOVE ||
+         op == DESKTOP_REMOTE_COPY || op == DESKTOP_MOVE_TO_LOCAL ||
+         op == DESKTOP_DOWNLOAD || op == DESKTOP_VERIFY_DOWNLOAD ||
+         op == DESKTOP_VERIFY_REMOTE_COPY)) {
+      expected = checked_text(r, location.heap->items[1], 64);
+      if (!expected || strlen(expected) != 64 ||
+          strspn(expected, "0123456789abcdef") != 64) {
+        return status(r, "invalid", "Invalid server revision");
+      }
+      location = location.heap->items[0];
+    }
     char *uri = checked_text(r, location, 8192);
     if (network_kind(uri) !=
         (op == DESKTOP_NETWORK_BROWSE ? NETWORK_FOLDER : NETWORK_SERVER)) {
@@ -1242,6 +1317,7 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     }
     NetworkJob *job = g_new0(NetworkJob, 1);
     job->uri = uri;
+    job->expected = g_steal_pointer(&expected);
     job->fd = -1;
     if (op == DESKTOP_VERIFY_UPLOAD || op == DESKTOP_VERIFY_DOWNLOAD ||
         op == DESKTOP_VERIFY_REMOTE_COPY) {
@@ -1466,13 +1542,18 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       put(r, item, "uri", zx_utf8(r, uri));
       GFileType type =
           g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_STANDARD_TYPE);
+      if (finished->op == DESKTOP_MOUNTED_BROWSE) {
+        put(r, item, "revision",
+            zx_utf8(r, g_object_get_data(G_OBJECT(info), "revision")));
+      }
       gboolean link = finished->op == DESKTOP_MOUNTED_BROWSE && mounted_link(info);
       put(r, item, "browse",
           zx_boolean(!link && (type == G_FILE_TYPE_DIRECTORY ||
                                network_kind(uri) == NETWORK_FOLDER)));
       if (link) {
         put(r, item, "link", zx_boolean(TRUE));
-        const char *target = g_file_info_get_symlink_target(info);
+        const char *target = g_file_info_get_attribute_byte_string(
+            info, G_FILE_ATTRIBUTE_STANDARD_SYMLINK_TARGET);
         if (target && *target && strlen(target) <= 8192 &&
             g_utf8_validate(target, -1, NULL)) {
           put(r, item, "linkTarget", zx_utf8(r, target));

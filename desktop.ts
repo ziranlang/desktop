@@ -69,6 +69,7 @@ export type NetworkLocation = {
   link?: boolean;
   linkTarget?: string;
   canTrash?: boolean;
+  revision?: string;
   size?: number;
   modified?: number;
   created?: number;
@@ -82,6 +83,7 @@ export type NetworkRequest =
   | {
       op: "copyRemote" | "moveRemote";
       uri: string;
+      expected?: string;
       destination: string;
       name?: string;
       direct?: boolean;
@@ -90,11 +92,13 @@ export type NetworkRequest =
       interactive?: boolean;
       replace?: boolean;
     }
-  | { op: "deleteRemote" | "trashRemote"; uri: string }
+  | { op: "deleteRemote" | "trashRemote"; uri: string; expected?: string }
+  | { op: "renameRemote"; uri: string; name: string; expected?: string }
   | { op: "openRemote"; uri: string; handler?: string }
   | {
       op: "download" | "moveToLocal";
       uri: string;
+      expected?: string;
       directory: string;
       name?: string;
       direct?: boolean;
@@ -115,7 +119,7 @@ export type NetworkRequest =
       replace?: boolean;
     }
   | {
-      op: "createRemoteFile" | "createRemoteFolder" | "renameRemote";
+      op: "createRemoteFile" | "createRemoteFolder";
       uri: string;
       name: string;
     }

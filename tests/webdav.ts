@@ -67,6 +67,36 @@ if (
   throw JSON.stringify(nested);
 }
 const source = nested.locations[0].uri;
+const expected = nested.locations[0].revision;
+const stale = top.locations[0].revision;
+if (!expected || !stale || expected === stale) {
+  throw "Missing mounted revisions";
+}
+const invalid = run({ op: "deleteRemote", uri: source, expected: "" });
+if (invalid.ok || invalid.error !== "invalid") {
+  throw JSON.stringify(invalid);
+}
+const staleRequests: NetworkRequest[] = [
+  { op: "deleteRemote", uri: source, expected: stale },
+  { op: "trashRemote", uri: source, expected: stale },
+  { op: "renameRemote", uri: source, expected: stale, name: "renamed" },
+  { op: "moveRemote", uri: source, expected: stale, destination: serverRoot },
+  {
+    op: "copyRemote",
+    uri: source,
+    expected: stale,
+    destination: serverRoot,
+    verify: true
+  },
+  { op: "moveToLocal", uri: source, expected: stale, directory },
+  { op: "download", uri: source, expected: stale, directory, verify: true }
+];
+for (const request of staleRequests) {
+  const rejected = run(request);
+  if (rejected.ok || !rejected.message.includes("server item changed")) {
+    throw JSON.stringify([request, rejected]);
+  }
+}
 const preview = run({ op: "previewText", uri: source });
 if (!preview.ok || preview.text !== "from WebDAV") {
   throw "Incorrect server text preview";
@@ -287,7 +317,12 @@ for (const entry of check.locations) {
   if (run({ op: "renameRemote", uri: entry.uri, name: "Documents" }).ok) {
     throw "Replaced folder";
   }
-  const rename = run({ op: "renameRemote", uri: entry.uri, name: "uploaded.txt" });
+  const rename = run({
+    op: "renameRemote",
+    uri: entry.uri,
+    expected: entry.revision,
+    name: "uploaded.txt"
+  });
   if (!rename.ok) {
     throw rename.message;
   }
@@ -622,7 +657,7 @@ const entry = listing.locations.find((item) => item.name === "Blank file");
 if (!entry || !entry.file || entry.size !== 0) {
   throw "Expected empty file";
 }
-if (!run({ op: "deleteRemote", uri: entry.uri }).ok) {
+if (!run({ op: "deleteRemote", uri: entry.uri, expected: entry.revision }).ok) {
   throw "Cannot remove empty file";
 }
 console.log("WebDAV transfer, move, recursive deletion and conflict checks passed");

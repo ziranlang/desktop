@@ -166,7 +166,24 @@ int main(void) {
   g_autoptr(GFile) disposable = g_file_get_child(home_file, "disposable");
   g_assert_true(
       g_file_set_contents(g_file_peek_path(disposable), "recover", -1, &error));
-  NetworkJob trash = {.op = DESKTOP_REMOTE_TRASH};
+  g_autofree char *uri = g_file_get_uri(disposable);
+  g_autoptr(GFileInfo) before = g_file_query_info(
+      disposable, REVISION_INFO, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, &error);
+  g_assert_no_error(error);
+  g_autofree char *selected = server_revision(uri, before);
+  NetworkJob trash = {.op = DESKTOP_REMOTE_TRASH, .uri = uri, .expected = selected};
+  // A different file of the same length now occupies the selected path.
+  g_assert_true(
+      g_file_set_contents(g_file_peek_path(disposable), "changed", -1, &error));
+  between_servers(&trash, disposable, home_file, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+  g_clear_error(&error);
+  g_assert_true(g_file_query_exists(disposable, NULL));
+  g_autoptr(GFileInfo) after = g_file_query_info(
+      disposable, REVISION_INFO, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, &error);
+  g_assert_no_error(error);
+  g_autofree char *updated = server_revision(uri, after);
+  trash.expected = updated;
   between_servers(&trash, disposable, home_file, cancel, &error);
   g_assert_no_error(error);
   g_assert_false(g_file_query_exists(disposable, NULL));
