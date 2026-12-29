@@ -745,6 +745,8 @@ static void device_done(GObject *object, GAsyncResult *result, gpointer data) {
     }
   } else if (job->op == DESKTOP_UNMOUNT) {
     g_mount_unmount_with_operation_finish(G_MOUNT(object), result, error);
+  } else if (G_IS_DRIVE(object)) {
+    g_drive_stop_finish(G_DRIVE(object), result, error);
   } else if (G_IS_MOUNT(object)) {
     g_mount_eject_with_operation_finish(G_MOUNT(object), result, error);
   } else {
@@ -786,6 +788,23 @@ static ZxValue device_state(Desktop *desktop) {
 
 #include "file-manager.h"
 #include "volume-manager.h"
+
+/* A drive that stops says what stopping means for its owner. */
+static const char *stop_action(GDrive *drive) {
+  if (!drive || !g_drive_can_stop(drive)) {
+    return NULL;
+  }
+  switch (g_drive_get_start_stop_type(drive)) {
+  case G_DRIVE_START_STOP_TYPE_NETWORK:
+    return "disconnect";
+  case G_DRIVE_START_STOP_TYPE_MULTIDISK:
+    return "stop";
+  case G_DRIVE_START_STOP_TYPE_PASSWORD:
+    return "lock";
+  default:
+    return "remove";
+  }
+}
 
 static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
                        ZxValue location) {
@@ -837,8 +856,12 @@ static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
       }
       gboolean can_mount = volume && g_volume_can_mount(volume);
       gboolean can_unmount = mount && g_mount_can_unmount(mount);
+      g_autoptr(GVolume) mounted_volume = mount ? g_mount_get_volume(mount) : NULL;
+      GVolume *source = volume ? volume : mounted_volume;
+      g_autoptr(GDrive) drive = source ? g_volume_get_drive(source) : NULL;
+      const char *stop = stop_action(drive);
       gboolean can_eject =
-          mount ? g_mount_can_eject(mount) : g_volume_can_eject(volume);
+          stop || (mount ? g_mount_can_eject(mount) : g_volume_can_eject(volume));
       char *path = mount ? device_path(mount) : NULL;
       if ((path && (!strcmp(path, "/") || strlen(path) >= ZX_FS_PATH_CAPACITY)) ||
           (!mount && !can_mount && !can_eject)) {
@@ -849,8 +872,6 @@ static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
       if (op == DESKTOP_DEVICES_LIST) {
         char *name = mount ? g_mount_get_name(mount) : g_volume_get_name(volume);
         ZxValue item = zx_object(r, NULL, NULL, 0);
-        g_autoptr(GVolume) mounted_volume = mount ? g_mount_get_volume(mount) : NULL;
-        GVolume *source = volume ? volume : mounted_volume;
         if (source) {
           put(r, item, "volumeId", zx_number(device_id(G_OBJECT(source))));
         }
@@ -870,7 +891,6 @@ static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
         }
         put(r, item, "mounted", zx_boolean(mount != NULL));
         put(r, item, "canMount", zx_boolean(can_mount));
-        g_autoptr(GDrive) drive = source ? g_volume_get_drive(source) : NULL;
         gboolean automatic =
             can_mount && drive &&
             (g_drive_is_removable(drive) || g_drive_is_media_removable(drive)) &&
@@ -878,12 +898,15 @@ static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
         put(r, item, "shouldAutomount", zx_boolean(automatic));
         put(r, item, "canUnmount", zx_boolean(can_unmount));
         put(r, item, "canEject", zx_boolean(can_eject));
+        if (stop) {
+          put(r, item, "stop", zx_utf8(r, stop));
+        }
         zx_set(r, list, zx_number(list.heap->length), item);
         g_free(name);
       } else if (id == option.number && ((op == DESKTOP_MOUNT && can_mount) ||
                                          (op == DESKTOP_UNMOUNT && can_unmount) ||
                                          (op == DESKTOP_EJECT && can_eject))) {
-        target = g_object_ref(object);
+        target = g_object_ref(op == DESKTOP_EJECT && stop ? G_OBJECT(drive) : object);
       }
       g_free(path);
       if (target) {
@@ -914,6 +937,8 @@ static ZxValue devices(Desktop *desktop, DesktopCommand op, ZxValue option,
   } else if (op == DESKTOP_UNMOUNT) {
     g_mount_unmount_with_operation(G_MOUNT(target), 0, prompt, job->cancel, device_done,
                                    job);
+  } else if (G_IS_DRIVE(target)) {
+    g_drive_stop(G_DRIVE(target), 0, prompt, job->cancel, device_done, job);
   } else if (G_IS_MOUNT(target)) {
     g_mount_eject_with_operation(G_MOUNT(target), 0, prompt, job->cancel, device_done,
                                  job);
@@ -961,6 +986,10 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
           flags |= DESKTOP_EDITOR;
         }
         g_free(editor);
+        g_autofree char *catfish = g_find_program_in_path("catfish");
+        if (catfish) {
+          flags |= DESKTOP_CATFISH;
+        }
         if (flags & DESKTOP_DIALOG) {
           flags |= DESKTOP_HISTORY;
         }

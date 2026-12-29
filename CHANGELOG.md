@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Stop drives that support it when ejecting, so they power off, disconnect or lock.
 - Run the Xfce volume manager for new devices and inserted discs while an application polls for them.
 - Report disk usage and symbolic link lengths when supplied by a mounted server.
 - Check selected server items for changes before renames, removal and transfers.

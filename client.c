@@ -38,6 +38,7 @@ static zx_value capabilities(zx_value flags) {
   zxv_set(result, zxv_string("activity"), zxv_boolean((bits & DESKTOP_ACTIVITY) != 0));
   zxv_set(result, zxv_string("launchers"),
           zxv_boolean((bits & DESKTOP_LAUNCHERS) != 0));
+  zxv_set(result, zxv_string("catfish"), zxv_boolean((bits & DESKTOP_CATFISH) != 0));
   zxv_set(result, zxv_string("launcherEditor"),
           zxv_boolean((bits & DESKTOP_EDITOR) != 0));
   zxv_set(result, zxv_string("fileManager"),
@@ -327,7 +328,9 @@ static int valid_devices(zx_value items) {
     }
     zx_value uuid = zxv_get(device, zxv_string("uuid"));
     zx_value volume = zxv_get(device, zxv_string("volumeId"));
+    zx_value stop = zxv_get(device, zxv_string("stop"));
     if ((!zxv_equal(uuid, zxv_undefined()) && !text(uuid, 256)) ||
+        (!zxv_equal(stop, zxv_undefined()) && !text(stop, 16)) ||
         (!zxv_equal(volume, zxv_undefined()) && !valid_id(volume)) ||
         !valid_id(zxv_get(device, zxv_string("id"))) ||
         !text(zxv_get(device, zxv_string("name")), 8192) || !optional_uri(device) ||

@@ -52,6 +52,8 @@ export type DesktopCapabilities = {
   fileManager: boolean;
   launchers: boolean;
   launcherEditor: boolean;
+  /** The Catfish file search is installed. */
+  catfish: boolean;
   actions: boolean;
   extensions: boolean;
   recent: boolean;
@@ -72,6 +74,8 @@ export type DesktopDevice = {
   shouldAutomount: boolean;
   canUnmount: boolean;
   canEject: boolean;
+  /** Ejecting stops the whole drive. Name the action after what that means. */
+  stop?: "remove" | "disconnect" | "stop" | "lock";
 };
 export type NetworkLocation = {
   name: string;
