@@ -119,4 +119,15 @@ const send = run({ op: "moveToServer", uri: root, source: directory + "/Document
 if (!send.ok) throw send.message;
 const final = run({ op: "browseMounted", uri: root });
 if (!final.ok || final.locations.length !== 2) throw JSON.stringify(final);
+const blank = run({ op: "createRemoteFile", uri: root, name: "Blank file" });
+if (!blank.ok) throw blank.message;
+if (run({ op: "createRemoteFile", uri: root, name: "../outside" }).ok)
+  throw "Invalid name accepted";
+if (run({ op: "createRemoteFile", uri: root, name: "uploaded.txt" }).ok)
+  throw "Overwrote file";
+const listing = run({ op: "browseMounted", uri: root });
+if (!listing.ok) throw listing.message;
+const entry = listing.locations.find((item) => item.name === "Blank file");
+if (!entry || !entry.file || entry.size !== 0) throw "Expected empty file";
+if (!run({ op: "deleteRemote", uri: entry.uri }).ok) throw "Cannot remove empty file";
 console.log("WebDAV transfer, move, recursive deletion and conflict checks passed");

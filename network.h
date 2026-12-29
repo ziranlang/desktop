@@ -428,6 +428,20 @@ static void remote_tree(GFile *source, GFile *target, unsigned depth,
   }
 }
 
+static gboolean remote_available(GFile *target, GCancellable *cancel, GError **error) {
+  g_autoptr(GFileInfo) info =
+      g_file_query_info(target, "standard::type,standard::size",
+                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+  if (info) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                        "Destination already exists");
+  } else if (g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+    g_clear_error(error);
+    return TRUE;
+  }
+  return FALSE;
+}
+
 static void between_servers(NetworkJob *job, GFile *file, GFile *root,
                             GCancellable *cancel, GError **error) {
   g_autoptr(GFile) parent = g_file_get_parent(file);
@@ -459,9 +473,7 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
     return;
   }
   g_autoptr(GFile) target = g_file_get_child(directory, name);
-  if (g_file_query_exists(target, cancel)) {
-    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
-                        "Destination already exists");
+  if (!remote_available(target, cancel, error)) {
     return;
   }
   if (job->op == DESKTOP_REMOTE_MOVE) {
@@ -489,7 +501,8 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
                           GCancellable *cancel, GError **error) {
   if (job->op == DESKTOP_REMOTE_OPEN) {
     g_autoptr(GFileInfo) info = g_file_query_info(
-        file, "standard::type,standard::content-type,standard::is-symlink",
+        file,
+        "standard::type,standard::size,standard::content-type,standard::is-symlink",
         G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
     if (!info) {
       return;
@@ -553,9 +566,15 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     g_file_make_directory(target, cancel, error);
     return;
   }
-  if (g_file_query_exists(target, cancel)) {
-    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
-                        "Destination already exists");
+  if (!remote_available(target, cancel, error)) {
+    return;
+  }
+  if (job->op == DESKTOP_REMOTE_CREATE) {
+    g_autoptr(GFileOutputStream) out =
+        g_file_create(target, G_FILE_CREATE_NONE, cancel, error);
+    if (out) {
+      g_output_stream_close(G_OUTPUT_STREAM(out), cancel, error);
+    }
     return;
   }
   GFileCopyFlags flags =
@@ -730,7 +749,8 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
         return status(r, "invalid", "Invalid network page size");
       }
       job->page_size = (guint)option.number;
-    } else if (op == DESKTOP_REMOTE_MKDIR || op == DESKTOP_REMOTE_RENAME) {
+    } else if (op == DESKTOP_REMOTE_CREATE || op == DESKTOP_REMOTE_MKDIR ||
+               op == DESKTOP_REMOTE_RENAME) {
       job->name = checked_text(r, option, 8192);
       if (!job->name || !*job->name || strchr(job->name, '/') ||
           !strcmp(job->name, ".") || !strcmp(job->name, "..")) {

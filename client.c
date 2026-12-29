@@ -193,6 +193,9 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("upload"))) {
     return DESKTOP_UPLOAD;
   }
+  if (zxv_equal(op, zxv_string("createRemoteFile"))) {
+    return DESKTOP_REMOTE_CREATE;
+  }
   if (zxv_equal(op, zxv_string("createRemoteFolder"))) {
     return DESKTOP_REMOTE_MKDIR;
   }
@@ -344,7 +347,8 @@ zx_value desktop_request(zx_value request) {
           return failure("invalid", "Invalid network page size");
         }
       }
-    } else if (op == DESKTOP_REMOTE_MKDIR || op == DESKTOP_REMOTE_RENAME) {
+    } else if (op == DESKTOP_REMOTE_CREATE || op == DESKTOP_REMOTE_MKDIR ||
+               op == DESKTOP_REMOTE_RENAME) {
       option = zxv_get(request, zxv_string("name"));
       if (!text(option, 8192)) {
         return failure("invalid", "Expected a name");

@@ -73,7 +73,11 @@ export type NetworkRequest =
   | { op: "deleteRemote" | "openRemote"; uri: string }
   | { op: "download" | "moveToLocal"; uri: string; directory: string }
   | { op: "upload" | "moveToServer"; uri: string; source: string }
-  | { op: "createRemoteFolder" | "renameRemote"; uri: string; name: string }
+  | {
+      op: "createRemoteFile" | "createRemoteFolder" | "renameRemote";
+      uri: string;
+      name: string;
+    }
   | { op: "pollNetwork" | "cancelNetwork" };
 export type NetworkState = { ok: true; pending: boolean; locations: NetworkLocation[] };
 export type DeviceRequest =
@@ -184,7 +188,9 @@ export const desktopActivity = desktop_activity as () => DesktopActivity | Deskt
 export type ArtworkRequest =
   | { op: "icon" | "thumbnail"; path: string; size: number }
   | { op: "themeIcon"; name: string; size: number };
-export const desktopArtwork = desktop_request as (request: ArtworkRequest) => ArtworkResult | DesktopError;
+export const desktopArtwork = desktop_request as (
+  request: ArtworkRequest
+) => ArtworkResult | DesktopError;
 export const desktopHandlers = desktop_request as (
   request: { op: "handlers" } & DesktopLocation
 ) => HandlerResult | DesktopError;
