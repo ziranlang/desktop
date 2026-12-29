@@ -178,6 +178,12 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("browseMounted"))) {
     return DESKTOP_MOUNTED_BROWSE;
   }
+  if (zxv_equal(op, zxv_string("moveToServer"))) {
+    return DESKTOP_MOVE_TO_SERVER;
+  }
+  if (zxv_equal(op, zxv_string("moveToLocal"))) {
+    return DESKTOP_MOVE_TO_LOCAL;
+  }
   if (zxv_equal(op, zxv_string("download"))) {
     return DESKTOP_DOWNLOAD;
   }
@@ -299,7 +305,7 @@ zx_value desktop_request(zx_value request) {
   zx_value uri = zxv_get(request, zxv_string("uri"));
   zx_value option = zxv_undefined();
   int link = !zxv_equal(uri, zxv_undefined());
-  if (op >= DESKTOP_WINDOWS_POLL) {
+  if (op >= DESKTOP_WINDOWS_POLL && op <= DESKTOP_WINDOWS_POLL_TABS) {
     if (link || !zxv_equal(path, zxv_undefined())) {
       return failure("invalid", "Unexpected window location");
     }
@@ -329,9 +335,12 @@ zx_value desktop_request(zx_value request) {
       if (!text(option, 8192)) {
         return failure("invalid", "Expected a server destination");
       }
-    } else if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD) {
-      option =
-          zxv_get(request, zxv_string(op == DESKTOP_UPLOAD ? "source" : "directory"));
+    } else if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD ||
+               op == DESKTOP_MOVE_TO_SERVER || op == DESKTOP_MOVE_TO_LOCAL) {
+      option = zxv_get(request,
+                       zxv_string(op == DESKTOP_UPLOAD || op == DESKTOP_MOVE_TO_SERVER
+                                      ? "source"
+                                      : "directory"));
       if (!text(option, 16383) || zxv_char_code(option, 0) != '/') {
         return failure("invalid", "Expected an absolute local path");
       }
@@ -481,7 +490,7 @@ zx_value desktop_request(zx_value request) {
          !text(zxv_get(reply, zxv_string("version")), 64))) {
       return failure("protocol", "Invalid launcher details");
     }
-  } else if (op >= DESKTOP_WINDOWS_POLL && op != DESKTOP_WINDOWS_POLL_TABS) {
+  } else if (op >= DESKTOP_WINDOWS_POLL && op < DESKTOP_WINDOWS_POLL_TABS) {
     if (op == DESKTOP_WINDOWS_POLL &&
         !is_boolean(zxv_get(reply, zxv_string("closeRequested")))) {
       return failure("protocol", "Invalid window notification");

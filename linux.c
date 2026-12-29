@@ -905,7 +905,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   const ZxValue *args = request.heap->items;
   if (args[0].type != ZX_NUMBER || args[0].number != DESKTOP_VERSION ||
       args[1].type != ZX_NUMBER ||
-      !(args[1].number >= 0 && args[1].number <= DESKTOP_WINDOWS_POLL_TABS &&
+      !(args[1].number >= 0 && args[1].number <= DESKTOP_MOVE_TO_SERVER &&
         args[1].number == (int)args[1].number) ||
       args[3].type != ZX_BOOLEAN) {
     return zx_void();
@@ -960,7 +960,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   if (op == DESKTOP_ACTIVITY_SAMPLE) {
     return activity(desktop);
   }
-  if (op >= DESKTOP_WINDOWS_POLL) {
+  if (op >= DESKTOP_WINDOWS_POLL && op <= DESKTOP_WINDOWS_POLL_TABS) {
     if (!standalone(r) || !g_getenv("DBUS_SESSION_BUS_ADDRESS") || desktop->root < 0) {
       return status(r, "unsupported",
                     "Window groups require a standalone desktop session");

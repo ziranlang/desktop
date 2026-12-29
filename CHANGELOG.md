@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Move files and folders between local storage and mounted servers with content verification.
 - Let standalone Linux applications request that their other windows close or open local paths as tabs.
 - Open mounted server documents with Linux applications that support URIs.
 - Record opened local files in Recent when Linux desktop privacy settings allow it.

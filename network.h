@@ -101,6 +101,7 @@ typedef struct {
   char *uri;
   DesktopCommand op;
   char *name;
+  char *local;
   int fd;
 } NetworkJob;
 
@@ -109,6 +110,7 @@ static void free_network_job(gpointer data) {
   if (job->fd >= 0) {
     close(job->fd);
   }
+  g_free(job->local);
   g_free(job->name);
   free(job->uri);
   g_free(job);
@@ -468,6 +470,18 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
   }
 }
 
+#include "move.h"
+
+static gboolean same_local_item(NetworkJob *job, GError **error) {
+  struct stat original, current;
+  if (fstat(job->fd, &original) || lstat(job->local, &current) ||
+      original.st_dev != current.st_dev || original.st_ino != current.st_ino) {
+    changed_move(error);
+    return FALSE;
+  }
+  return TRUE;
+}
+
 static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
                           GCancellable *cancel, GError **error) {
   if (job->op == DESKTOP_REMOTE_OPEN) {
@@ -500,8 +514,21 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     g_app_info_launch_uris(app, &urls, NULL, error);
     return;
   }
-  if (job->op == DESKTOP_DOWNLOAD) {
+  if (job->op == DESKTOP_DOWNLOAD || job->op == DESKTOP_MOVE_TO_LOCAL) {
+    if (job->op == DESKTOP_MOVE_TO_LOCAL) {
+      g_autoptr(GFile) root = g_mount_get_root(mount);
+      if (!g_file_has_prefix(file, root)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "Select an item below the mount root");
+        return;
+      }
+    }
     download_item(file, job->fd, 0, cancel, error);
+    if (!*error && job->op == DESKTOP_MOVE_TO_LOCAL && same_local_item(job, error)) {
+      g_autofree char *name = g_file_get_basename(file);
+      g_autoptr(GFile) destination = g_file_new_build_filename(job->local, name, NULL);
+      finish_move(file, destination, 0, cancel, error);
+    }
     return;
   }
   gboolean rename = job->op == DESKTOP_REMOTE_RENAME;
@@ -535,6 +562,13 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     return;
   }
   upload_item(job->fd, directory, target, 0, cancel, error);
+  if (!*error && job->op == DESKTOP_MOVE_TO_SERVER) {
+    if (!same_local_item(job, error)) {
+      return;
+    }
+    g_autoptr(GFile) source = g_file_new_for_path(job->local);
+    finish_move(source, target, 0, cancel, error);
+  }
 }
 
 static void browse_worker(GTask *task, gpointer source, gpointer data,
@@ -691,17 +725,23 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
         free_network_job(job);
         return status(r, "invalid", "Select a mounted destination");
       }
-    } else if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD) {
+    } else if (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD ||
+               op == DESKTOP_MOVE_TO_SERVER || op == DESKTOP_MOVE_TO_LOCAL) {
       char path[ZX_FS_PATH_CAPACITY];
       int issue = fs_decode(r, option, path);
       if (!issue) {
+        if (op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER) {
+          job->local = g_strdup(path);
+        }
         job->fd = fs_open_rooted(desktop->root, path);
         struct stat st;
         if (job->fd < 0 || fstat(job->fd, &st)) {
           issue = errno;
-        } else if (op == DESKTOP_UPLOAD) {
+        } else if (op == DESKTOP_UPLOAD || op == DESKTOP_MOVE_TO_SERVER) {
           job->name = g_path_get_basename(path);
-          if (!strcmp(path, "/") || !g_utf8_validate(job->name, -1, NULL)) {
+          if (!strcmp(path, "/") || !strcmp(job->name, "/") ||
+              !strcmp(job->name, ".") || !strcmp(job->name, "..") ||
+              !g_utf8_validate(job->name, -1, NULL)) {
             issue = EINVAL;
           }
         } else if (!S_ISDIR(st.st_mode)) {

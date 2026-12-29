@@ -92,6 +92,17 @@ if (!afterMove.ok || afterMove.locations.length !== 0) throw "Move retained orig
 if (run({ op: "deleteRemote", uri: root }).ok) throw "Deleted root";
 const remove = run({ op: "deleteRemote", uri: destination.uri });
 if (!remove.ok) throw remove.message;
+if (run({ op: "moveToLocal", uri: root, directory }).ok) throw "Moved mount root";
+if (run({ op: "moveToLocal", uri: source, directory }).ok) throw "Replaced local file";
+if (run({ op: "moveToServer", uri: docs, source: local }).ok)
+  throw "Replaced server file";
+const receive = run({ op: "moveToLocal", uri: docs, directory });
+if (!receive.ok) throw receive.message;
+const afterDownload = run({ op: "browseMounted", uri: root });
+if (!afterDownload.ok || afterDownload.locations.length !== 1)
+  throw "Retained server folder";
+const send = run({ op: "moveToServer", uri: root, source: directory + "/Documents" });
+if (!send.ok) throw send.message;
 const final = run({ op: "browseMounted", uri: root });
 if (!final.ok || final.locations.length !== 2) throw JSON.stringify(final);
 console.log("WebDAV transfer, move, recursive deletion and conflict checks passed");

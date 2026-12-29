@@ -38,7 +38,21 @@ int main(void) {
   g_assert_error(error, G_IO_ERROR, G_IO_ERROR_TOO_MANY_LINKS);
   g_clear_error(&error);
   close(links);
+  g_autoptr(GFile) local =
+      g_file_new_build_filename(g_get_home_dir(), "Downloads", "file name.txt", NULL);
+  g_assert_true(
+      g_file_set_contents(g_file_peek_path(local), "wrong bytes", -1, &error));
+  finish_move(text, local, 0, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+  g_clear_error(&error);
+  g_assert_true(g_file_query_exists(text, NULL));
+  g_assert_true(
+      g_file_set_contents(g_file_peek_path(local), "from WebDAV", -1, &error));
   g_cancellable_cancel(cancel);
+  finish_move(text, local, 0, cancel, &error);
+  g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  g_clear_error(&error);
+  g_assert_true(g_file_query_exists(text, NULL));
   download_item(copy, home, 0, cancel, &error);
   g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
   close(home);

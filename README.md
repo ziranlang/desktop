@@ -181,6 +181,8 @@ existing entry. Use `upload` with a destination folder `uri` and absolute local 
 Run `tests/webdav.py` with system Python, libphodav 3, PyGObject and GVfs,
 passing the Ziran runner, `run` and `tests/webdav.ts` from the Projects root.
 
+`moveToLocal` and `moveToServer` accept the same arguments as `download` and `upload`. They compare each published file byte for byte and recheck its metadata before removing the source. A cancelled folder move can leave items split between both locations.
+
 Folder transfers include hidden files and empty directories. They never merge into existing folders and stop at links, special files or 128 levels of directories. Each completed file remains available on error or cancellation. Run `sh tests/transfer.sh` for a round trip through a temporary WebDAV share, duplicate checks, link rejection and cancellation.
 
 Use `copyRemote` or `moveRemote` with the source `uri` and a mounted folder `destination`. Copy streams each regular file through a staging file. Move requires a native server move. Neither operation replaces existing names or accepts a destination inside the source. `deleteRemote` removes a selected `uri` and its children permanently. Confirm with the user before submitting it. A cancelled or failed deletion may have already removed some children. These operations reject mount roots.

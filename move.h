@@ -1,0 +1,153 @@
+/* Cross-filesystem moves publish using the ordinary transfer path first.
+ * Never remove an entry whose counterpart is absent or differs. */
+#define MOVE_INFO                                                                      \
+  "standard::type,standard::is-symlink,standard::size,etag::value,id::file,time::"     \
+  "modified,time::modified-usec"
+
+static GFileInfo *move_info(GFile *file, GCancellable *cancel, GError **error) {
+  return g_file_query_info(file, MOVE_INFO, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel,
+                           error);
+}
+
+static void changed_move(GError **error) {
+  if (!*error) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
+                        "File changed during move. Source retained");
+  }
+}
+
+static gboolean move_unchanged(GFile *file, GFileInfo *before, GCancellable *cancel,
+                               GError **error) {
+  g_autoptr(GFileInfo) after = move_info(file, cancel, error);
+  if (!after) {
+    return FALSE;
+  }
+  const char *keys[] = {
+      "standard::type", "standard::is-symlink", "standard::size",      "etag::value",
+      "id::file",       "time::modified",       "time::modified-usec", NULL};
+  for (int i = 0; keys[i]; i++) {
+    g_autofree char *a = g_file_info_get_attribute_as_string(before, keys[i]);
+    g_autofree char *b = g_file_info_get_attribute_as_string(after, keys[i]);
+    if (g_strcmp0(a, b)) {
+      changed_move(error);
+      return FALSE;
+    }
+  }
+  return TRUE;
+}
+
+static gboolean move_compare(GFile *source, GFile *target, GCancellable *cancel,
+                             GError **error) {
+  g_autoptr(GFileInputStream) a = g_file_read(source, cancel, error);
+  if (!a) {
+    return FALSE;
+  }
+  g_autoptr(GFileInputStream) b = g_file_read(target, cancel, error);
+  if (!b) {
+    return FALSE;
+  }
+  unsigned char left[32768], right[32768];
+  for (;;) {
+    gsize n, m;
+    if (!g_input_stream_read_all(G_INPUT_STREAM(a), left, sizeof left, &n, cancel,
+                                 error) ||
+        !g_input_stream_read_all(G_INPUT_STREAM(b), right, sizeof right, &m, cancel,
+                                 error)) {
+      return FALSE;
+    }
+    if (n != m || memcmp(left, right, n)) {
+      changed_move(error);
+      return FALSE;
+    }
+    if (!n) {
+      break;
+    }
+  }
+  return g_input_stream_close(G_INPUT_STREAM(a), cancel, error) &&
+         g_input_stream_close(G_INPUT_STREAM(b), cancel, error);
+}
+
+static void finish_move(GFile *source, GFile *target, unsigned depth,
+                        GCancellable *cancel, GError **error) {
+  if (g_cancellable_set_error_if_cancelled(cancel, error)) {
+    return;
+  }
+  g_autoptr(GFileInfo) a = move_info(source, cancel, error);
+  if (!a) {
+    return;
+  }
+  g_autoptr(GFileInfo) b = move_info(target, cancel, error);
+  if (!b) {
+    return;
+  }
+  GFileType type = g_file_info_get_file_type(a);
+  if (type != g_file_info_get_file_type(b) ||
+      g_file_info_get_attribute_boolean(a, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
+      g_file_info_get_attribute_boolean(b, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
+      g_file_equal(source, target)) {
+    changed_move(error);
+    return;
+  }
+  if (type == G_FILE_TYPE_REGULAR) {
+    if (!move_compare(source, target, cancel, error) ||
+        !move_unchanged(target, b, cancel, error) ||
+        !move_unchanged(source, a, cancel, error)) {
+      return;
+    }
+  } else if (type == G_FILE_TYPE_DIRECTORY && depth < 128) {
+    g_autoptr(GFileEnumerator) children =
+        g_file_enumerate_children(source, "standard::name,standard::size",
+                                  G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+    if (!children) {
+      return;
+    }
+    for (;;) {
+      GFile *child = NULL;
+      if (!g_file_enumerator_iterate(children, NULL, &child, cancel, error)) {
+        return;
+      }
+      if (!child) {
+        break;
+      }
+      g_autoptr(GFile) parent = g_file_get_parent(child);
+      g_autofree char *name = g_file_get_basename(child);
+      if (!parent || !g_file_equal(parent, source) || !name || !*name ||
+          strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) {
+        changed_move(error);
+        return;
+      }
+      g_autoptr(GFile) copy = g_file_get_child(target, name);
+      finish_move(child, copy, depth + 1, cancel, error);
+      if (*error) {
+        return;
+      }
+    }
+    if (!g_file_enumerator_close(children, cancel, error)) {
+      return;
+    }
+    /* Some servers implement recursive DELETE even on nonempty collections. */
+    g_autoptr(GFileEnumerator) remaining =
+        g_file_enumerate_children(source, "standard::name,standard::size",
+                                  G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+    if (!remaining) {
+      return;
+    }
+    GFile *child = NULL;
+    if (!g_file_enumerator_iterate(remaining, NULL, &child, cancel, error)) {
+      return;
+    }
+    if (child) {
+      changed_move(error);
+      return;
+    }
+    if (!g_file_enumerator_close(remaining, cancel, error)) {
+      return;
+    }
+  } else {
+    changed_move(error);
+    return;
+  }
+  if (!g_cancellable_set_error_if_cancelled(cancel, error)) {
+    g_file_delete(source, cancel, error);
+  }
+}
