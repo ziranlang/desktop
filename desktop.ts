@@ -71,7 +71,8 @@ export type NetworkRequest =
   | { op: "browseNetwork"; uri: string }
   | { op: "browseMounted"; uri: string; pageSize?: number }
   | { op: "copyRemote" | "moveRemote"; uri: string; destination: string }
-  | { op: "deleteRemote" | "openRemote"; uri: string }
+  | { op: "deleteRemote"; uri: string }
+  | { op: "openRemote"; uri: string; handler?: string }
   | { op: "download" | "moveToLocal"; uri: string; directory: string }
   | { op: "upload" | "moveToServer"; uri: string; source: string }
   | {

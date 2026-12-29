@@ -352,6 +352,11 @@ zx_value desktop_request(zx_value request) {
           return failure("invalid", "Invalid network page size");
         }
       }
+    } else if (op == DESKTOP_REMOTE_OPEN) {
+      option = zxv_get(request, zxv_string("handler"));
+      if (!zxv_equal(option, zxv_undefined()) && !text(option, 255)) {
+        return failure("invalid", "Invalid handler ID");
+      }
     } else if (op == DESKTOP_REMOTE_CREATE || op == DESKTOP_REMOTE_MKDIR ||
                op == DESKTOP_REMOTE_RENAME) {
       option = zxv_get(request, zxv_string("name"));

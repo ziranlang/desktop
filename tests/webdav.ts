@@ -1,6 +1,6 @@
 import { env } from "../../process/command";
 import { sleep } from "../../process/process";
-import { desktopDevice, desktopNetwork } from "../desktop";
+import { desktopDevice, desktopNetwork, desktopHandlers } from "../desktop";
 import type { NetworkRequest } from "../desktop";
 const uri = env("ZX_DAV") || "";
 const directory = env("HOME") + "/Downloads";
@@ -42,6 +42,23 @@ if (run({ op: "openRemote", uri: "file:///etc/hosts" }).ok)
   throw "Opened local address";
 const opened = run({ op: "openRemote", uri: source });
 if (!opened.ok) throw opened.message;
+const apps = desktopHandlers({ op: "handlers", uri: source });
+if (
+  !apps.ok ||
+  apps.mime !== "text/plain" ||
+  apps.defaultHandler !== "test-viewer.desktop"
+)
+  throw JSON.stringify(apps);
+for (const handler of [
+  "../invalid.desktop",
+  "missing-viewer.desktop",
+  "local-only.desktop"
+]) {
+  if (run({ op: "openRemote", uri: source, handler }).ok)
+    throw "Invalid viewer accepted";
+}
+const alternate = run({ op: "openRemote", uri: source, handler: "alternate.desktop" });
+if (!alternate.ok) throw alternate.message;
 const copy = run({ op: "download", uri: source, directory });
 if (!copy.ok) throw copy.message;
 if (run({ op: "download", uri: source, directory }).ok) throw "Destination replaced";

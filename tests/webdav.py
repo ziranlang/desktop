@@ -18,10 +18,13 @@ with tempfile.TemporaryDirectory() as work:
     applications.mkdir(parents=True)
     (root / 'config').mkdir()
     viewer = root / 'viewer'
-    viewer.write_text('#!/bin/sh\nprintf "%s" "$1" > "$HOME/opened-uri"\n')
+    viewer.write_text('#!/bin/sh\nprintf "%s" "$1" > "$HOME/opened-uri$2"\n')
     viewer.chmod(0o700)
     (applications / 'test-viewer.desktop').write_text(
         f'[Desktop Entry]\nType=Application\nName=Test Viewer\nExec={viewer} %u\nMimeType=text/plain;\n')
+    for name, arg in [('alternate', '%u'), ('local-only', '%f')]:
+        (applications / f'{name}.desktop').write_text(
+            f'[Desktop Entry]\nType=Application\nName={name}\nExec={viewer} {arg} {name}\nMimeType=text/plain;\n')
     (root / 'config' / 'mimeapps.list').write_text('[Default Applications]\ntext/plain=test-viewer.desktop;\n')
     dav = c.CDLL('libphodav-3.0.so.0')
     dav.phodav_server_new.restype = c.c_void_p
@@ -46,6 +49,7 @@ with tempfile.TemporaryDirectory() as work:
         assert len(list((root/'Downloads').iterdir())) == 1
         if 'tests/webdav.ts' in sys.argv[-1]:
             assert (root/'opened-uri').read_text() == os.environ['ZX_DAV'] + 'Documents/file%20name.txt'
+            assert (root/'opened-urialternate').read_text() == (root/'opened-uri').read_text()
             assert (share/'uploaded.txt').read_text() == 'from WebDAV'
             assert not (share/'New folder').exists()
             assert (share/'Documents'/'file name.txt').read_text() == 'from WebDAV'

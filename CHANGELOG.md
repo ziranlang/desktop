@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Choose a URI-capable application for documents on mounted servers.
+
 - Create empty files on mounted servers without replacing existing items.
 - Report available volume UUIDs before and after mounting.
 - Look up Linux theme icons and report names and icons for executable or system launchers.

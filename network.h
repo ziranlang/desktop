@@ -516,7 +516,8 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
                           "Select a regular document to open");
       return;
     }
-    g_autoptr(GAppInfo) app = g_app_info_get_default_for_type(mime, TRUE);
+    g_autoptr(GAppInfo) app = job->name ? G_APP_INFO(g_desktop_app_info_new(job->name))
+                                        : g_app_info_get_default_for_type(mime, TRUE);
     if (!app || !g_app_info_supports_uris(app)) {
       g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
                           "No application can open this server address. Choose "
@@ -749,6 +750,13 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
         return status(r, "invalid", "Invalid network page size");
       }
       job->page_size = (guint)option.number;
+    } else if (op == DESKTOP_REMOTE_OPEN && option.type != ZX_VOID) {
+      job->name = checked_text(r, option, 255);
+      if (!job->name || strchr(job->name, '/') ||
+          !g_str_has_suffix(job->name, ".desktop")) {
+        free_network_job(job);
+        return status(r, "invalid", "Expected a desktop application ID");
+      }
     } else if (op == DESKTOP_REMOTE_CREATE || op == DESKTOP_REMOTE_MKDIR ||
                op == DESKTOP_REMOTE_RENAME) {
       job->name = checked_text(r, option, 8192);

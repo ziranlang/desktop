@@ -175,7 +175,7 @@ With full desktop access, use `desktopNetwork({op: "browseMounted", uri})`
 for an already mounted GVfs server. A directory has `browse` set. A regular
 file has `file` and its byte `size`. Both expose `modified`, `accessed`, `created` and `changed` in Unix seconds when available. Set `pageSize` from 1 to 16,384 to stream a directory. Collect `locations` from every response, including pending responses, and call `pollNetwork` until `pending` is false. Without `pageSize` the provider lists up to 16,384 items
 and reports an error for larger folders. It skips symbolic links.
-`desktopNetwork({op: "openRemote", uri})` opens a regular document on a mounted server with its default URI-capable application. It skips links and desktop launchers and never downloads a local copy itself.
+`desktopHandlers` and `chooseHandler` accept server URIs with a full namespace root. Suggestions use the filename without contacting the server. `desktopNetwork({op: "openRemote", uri, handler})` checks the actual document and opens it with the selected URI-capable desktop application. Omit `handler` for the default application. It skips links and desktop launchers and never downloads a local copy itself.
 
 `desktopNetwork({op: "download", uri, directory})` saves a regular file or folder tree
 under its existing name in an absolute local directory. The worker holds
