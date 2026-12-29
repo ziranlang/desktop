@@ -67,8 +67,9 @@ static gboolean move_compare(GFile *source, GFile *target, GCancellable *cancel,
          g_input_stream_close(G_INPUT_STREAM(b), cancel, error);
 }
 
-static void verify_transfer(GFile *source, GFile *target, gboolean move, unsigned depth,
-                            GCancellable *cancel, GError **error) {
+static void verify_transfer(NetworkJob *job, GFile *source, GFile *target,
+                            gboolean move, unsigned depth, GCancellable *cancel,
+                            GError **error) {
   if (g_cancellable_set_error_if_cancelled(cancel, error)) {
     return;
   }
@@ -101,6 +102,7 @@ static void verify_transfer(GFile *source, GFile *target, gboolean move, unsigne
     if (!children) {
       return;
     }
+    guint retained = job->retained;
     for (;;) {
       GFile *child = NULL;
       if (!g_file_enumerator_iterate(children, NULL, &child, cancel, error)) {
@@ -117,7 +119,21 @@ static void verify_transfer(GFile *source, GFile *target, gboolean move, unsigne
         return;
       }
       g_autoptr(GFile) copy = g_file_get_child(target, name);
-      verify_transfer(child, copy, move, depth + 1, cancel, error);
+      if (job->decisions) {
+        GFile *key = (job->op == DESKTOP_DOWNLOAD || job->op == DESKTOP_MOVE_TO_LOCAL)
+                         ? child
+                         : copy;
+        const char *choice = g_hash_table_lookup(job->decisions, key);
+        if (choice) {
+          if (!*choice) {
+            job->retained++;
+            continue;
+          }
+          g_clear_object(&copy);
+          copy = g_file_get_child(target, choice);
+        }
+      }
+      verify_transfer(job, child, copy, move, depth + 1, cancel, error);
       if (*error) {
         return;
       }
@@ -129,6 +145,9 @@ static void verify_transfer(GFile *source, GFile *target, gboolean move, unsigne
       if (move_unchanged(source, a, cancel, error)) {
         move_unchanged(target, b, cancel, error);
       }
+      return;
+    }
+    if (job->retained != retained) {
       return;
     }
     /* Some servers implement recursive DELETE even on nonempty collections. */

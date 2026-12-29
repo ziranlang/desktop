@@ -355,6 +355,137 @@ if (run({ op: "trashRemote", uri: root }).ok) {
 if (run({ op: "deleteRemote", uri: root }).ok) {
   throw "Deleted root";
 }
+// A merge waits inside the current recursion, without restarting earlier copies.
+function resolveChild(
+  request: NetworkRequest,
+  action: "skip" | "keep" | "replace" | "cancel"
+) {
+  let state = desktopNetwork(request);
+  let answered = 0;
+  while (state.ok && state.pending) {
+    sleep(10);
+    const conflict = state.collision;
+    if (!conflict) {
+      state = desktopNetwork({ op: "pollNetwork" });
+      continue;
+    }
+    if (!conflict.replaceable || !conflict.uri.endsWith("file%20name.txt")) {
+      throw JSON.stringify(conflict);
+    }
+    if (action === "cancel") {
+      desktopNetwork({ op: "cancelNetwork" });
+      return;
+    }
+    if (++answered > 1) {
+      throw "Replayed a completed choice";
+    }
+    const id = conflict.id;
+    if (
+      desktopNetwork({ op: "pollNetwork", decision: { id: id + 1, action: "replace" } })
+        .ok
+    ) {
+      throw "Stale decision accepted";
+    }
+    if (
+      desktopNetwork({
+        op: "pollNetwork",
+        decision: { id, action: "keep", name: "../escape" }
+      }).ok
+    ) {
+      throw "Invalid basename accepted";
+    }
+    state = desktopNetwork({
+      op: "pollNetwork",
+      decision: { id, action, name: "alternate.txt" }
+    });
+  }
+  if (
+    !state.ok ||
+    !answered ||
+    (action === "skip" ? state.skipped !== 1 : state.transferred !== 11)
+  ) {
+    throw JSON.stringify(state);
+  }
+}
+
+const receiving = env("HOME") || "";
+resolveChild(
+  {
+    op: "download",
+    uri: docs,
+    directory: receiving,
+    name: "Downloads",
+    merge: true,
+    interactive: true
+  },
+  "cancel"
+);
+resolveChild(
+  {
+    op: "download",
+    uri: docs,
+    directory: receiving,
+    name: "Downloads",
+    merge: true,
+    interactive: true,
+    verify: true
+  },
+  "replace"
+);
+resolveChild(
+  {
+    op: "moveToLocal",
+    uri: docs,
+    directory: receiving,
+    name: "Downloads",
+    merge: true,
+    interactive: true
+  },
+  "skip"
+);
+resolveChild(
+  {
+    op: "moveToServer",
+    uri: root,
+    source: directory,
+    name: "Documents",
+    merge: true,
+    interactive: true
+  },
+  "skip"
+);
+resolveChild(
+  {
+    op: "upload",
+    uri: root,
+    source: directory,
+    name: "Documents",
+    merge: true,
+    interactive: true,
+    verify: true
+  },
+  "replace"
+);
+resolveChild(
+  {
+    op: "copyRemote",
+    uri: docs,
+    destination: root,
+    name: destination.name,
+    merge: true,
+    interactive: true,
+    verify: true
+  },
+  "keep"
+);
+const retained = run({ op: "browseMounted", uri: destination.uri });
+if (
+  !retained.ok ||
+  retained.locations.length !== 4 ||
+  !retained.locations.some((item) => item.name === "alternate.txt" && item.size === 11)
+) {
+  throw "Missing alternate file";
+}
 const remove = run({ op: "deleteRemote", uri: destination.uri });
 if (!remove.ok) {
   throw remove.message;

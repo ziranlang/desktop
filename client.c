@@ -406,6 +406,25 @@ zx_value desktop_request(zx_value request) {
       if (!zxv_equal(option, zxv_undefined()) && !is_boolean(option)) {
         return failure("invalid", "Expected a pause flag");
       }
+      zx_value decision = zxv_get(request, zxv_string("decision"));
+      if (!zxv_equal(decision, zxv_undefined())) {
+        if (!object(decision) || !zxv_equal(option, zxv_undefined())) {
+          return failure("invalid", "Expected a conflict decision only");
+        }
+        zx_value id = zxv_get(decision, zxv_string("id"));
+        zx_value action = zxv_get(decision, zxv_string("action"));
+        zx_value name = zxv_get(decision, zxv_string("name"));
+        int keep = zxv_equal(action, zxv_string("keep"));
+        int replace = zxv_equal(action, zxv_string("replace"));
+        if (!zxv_is_number(id) || !(zxv_as_number(id) > 0) ||
+            (!keep && !replace && !zxv_equal(action, zxv_string("skip"))) ||
+            (keep && !text(name, 8192))) {
+          return failure("invalid", "Invalid conflict decision");
+        }
+        option = zxv_array();
+        zxv_set(option, zxv_number(0), id);
+        zxv_set(option, zxv_number(1), keep ? name : zxv_boolean(replace));
+      }
     }
     if (!zxv_equal(path, zxv_undefined()) || link != (op == DESKTOP_NETWORK_BROWSE) ||
         (link && !text(uri, 8192))) {
@@ -517,6 +536,11 @@ zx_value desktop_request(zx_value request) {
       return failure("invalid", "Expected a merge flag for a streaming transfer");
     }
     int merging = zxv_equal(merge, zxv_boolean(1));
+    zx_value ask = zxv_get(request, zxv_string("interactive"));
+    if (!zxv_equal(ask, zxv_undefined()) &&
+        (!is_boolean(ask) || (!merging && zxv_equal(ask, zxv_boolean(1))))) {
+      return failure("invalid", "Interactive conflicts require a merge");
+    }
     zx_value replace = zxv_get(request, zxv_string("replace"));
     if (!zxv_equal(replace, zxv_undefined()) && !is_boolean(replace)) {
       return failure("invalid", "Expected a replacement flag");
@@ -533,7 +557,10 @@ zx_value desktop_request(zx_value request) {
       zxv_set(pair, zxv_number(0), option);
       zxv_set(pair, zxv_number(1), name);
       if (merging || replacing) {
-        zxv_set(pair, zxv_number(2), replacing ? zxv_number(2) : merge);
+        zxv_set(pair, zxv_number(2),
+                replacing                        ? zxv_number(2)
+                : zxv_equal(ask, zxv_boolean(1)) ? zxv_number(3)
+                                                 : merge);
       }
       option = pair;
     }
@@ -616,6 +643,19 @@ zx_value desktop_request(zx_value request) {
     if (!zxv_equal(bytes, zxv_undefined()) &&
         (!zxv_is_number(bytes) || !(zxv_as_number(bytes) >= 0))) {
       return failure("protocol", "Invalid network progress");
+    }
+    zx_value collision = zxv_get(reply, zxv_string("collision"));
+    if (!zxv_equal(collision, zxv_undefined()) &&
+        (!object(collision) || !zxv_is_number(zxv_get(collision, zxv_string("id"))) ||
+         !text(zxv_get(collision, zxv_string("uri")), 8192) ||
+         !is_boolean(zxv_get(collision, zxv_string("replaceable"))) ||
+         !zxv_equal(zxv_get(reply, zxv_string("pending")), zxv_boolean(1)))) {
+      return failure("protocol", "Invalid nested conflict");
+    }
+    zx_value skipped = zxv_get(reply, zxv_string("skipped"));
+    if (!zxv_equal(skipped, zxv_undefined()) &&
+        (!zxv_is_number(skipped) || !(zxv_as_number(skipped) >= 0))) {
+      return failure("protocol", "Invalid skip count");
     }
     zx_value items = zxv_get(reply, zxv_string("locations"));
     if (!is_boolean(zxv_get(reply, zxv_string("pending"))) || !zxv_is_array(items) ||

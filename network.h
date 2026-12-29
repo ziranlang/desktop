@@ -104,6 +104,14 @@ typedef struct {
   char *local;
   char *target_name;
   gboolean paused;
+  gboolean interactive;
+  guint question;
+  char *collision;
+  gboolean allow_replace;
+  char *answer;
+  GHashTable *decisions;
+  guint skipped;
+  guint retained;
   guint64 transferred;
   gboolean conflict, mergeable, merge, replaceable, replace;
   struct stat previous;
@@ -160,6 +168,9 @@ static void free_network_job(gpointer data) {
   }
   g_clear_object(&job->cursor);
   g_clear_object(&job->preview);
+  g_free(job->collision);
+  g_free(job->answer);
+  g_clear_pointer(&job->decisions, g_hash_table_unref);
   g_free(job->excerpt);
   g_free(job->local);
   g_free(job->target_name);
@@ -168,8 +179,67 @@ static void free_network_job(gpointer data) {
   g_free(job);
 }
 
+#include "move.h"
+
+/* Only the worker uses decisions. A blank name retains the source on a move.
+ * Keys are original server children (destination for uploads and remote copies,
+ * source for downloads), so verification can revisit the same decision. */
+static void remember_child(NetworkJob *job, GFile *key, const char *name) {
+  if (!job->decisions) {
+    job->decisions = g_hash_table_new_full(g_file_hash, (GEqualFunc)g_file_equal,
+                                           g_object_unref, g_free);
+  }
+  g_hash_table_replace(job->decisions, g_object_ref(key), g_strdup(name));
+  if (!*name) {
+    job->skipped++;
+  }
+}
+
+/* NULL aborts, an empty string skips, '/' means replace, any other answer
+ * is a validated single new basename. Never wait with the UI thread locked. */
+static char *ask_child(NetworkJob *job, GFile *key, gboolean replaceable,
+                       GCancellable *cancel, GError **error) {
+  static guint sequence;
+  g_autofree char *uri = g_file_get_uri(key);
+  if (!uri || strlen(uri) > 8192) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FILENAME_TOO_LONG,
+                        "Server path is too long");
+    return NULL;
+  }
+  g_mutex_lock(&network_progress);
+  if (++sequence == 0) {
+    sequence++;
+  }
+  job->question = sequence;
+  job->collision = g_steal_pointer(&uri);
+  job->allow_replace = replaceable;
+  while (!job->answer && !g_cancellable_is_cancelled(cancel)) {
+    g_cond_wait(&transfer_ready, &network_progress);
+  }
+  g_clear_pointer(&job->collision, g_free);
+  char *answer = g_steal_pointer(&job->answer);
+  g_mutex_unlock(&network_progress);
+  if (!transfer_ready_for_io(job, cancel, error)) {
+    g_free(answer);
+    return NULL;
+  }
+  return answer;
+}
+
+static gboolean answer_child(NetworkJob *job, double id, const char *answer) {
+  g_mutex_lock(&network_progress);
+  gboolean valid = job->collision && !job->answer && job->question == id &&
+                   (strcmp(answer, "/") || job->allow_replace);
+  if (valid) {
+    job->answer = g_strdup(answer);
+    g_cond_broadcast(&transfer_ready);
+  }
+  g_mutex_unlock(&network_progress);
+  return valid;
+}
+
 /* Keep the receiving directory open while the remote read is pending. Only
- * publish a complete file and never replace an existing destination. */
+ * publish a complete file and require explicit consent for replacement. */
 static void download_item(NetworkJob *job, GFile *file, int folder, unsigned depth,
                           const char *target_name, GCancellable *cancel,
                           GError **error) {
@@ -197,6 +267,50 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
                         "Cannot download links or special files");
     return;
+  }
+  gboolean overwrite = !depth && job->replace && job->replaceable;
+  struct stat previous = job->previous;
+  if (depth && job->interactive) {
+    struct stat st;
+    if (!fstatat(folder, name, &st, AT_SYMLINK_NOFOLLOW)) {
+      if (!(type == G_FILE_TYPE_DIRECTORY && S_ISDIR(st.st_mode))) {
+        gboolean regular = type == G_FILE_TYPE_REGULAR && S_ISREG(st.st_mode);
+        for (;;) {
+          g_autofree char *choice = ask_child(job, file, regular, cancel, error);
+          if (!choice) {
+            return;
+          }
+          if (!*choice) {
+            remember_child(job, file, choice);
+            return;
+          }
+          if (!strcmp(choice, "/")) {
+            previous = st;
+            overwrite = TRUE;
+            break;
+          }
+          struct stat other;
+          if (!fstatat(folder, choice, &other, AT_SYMLINK_NOFOLLOW)) {
+            continue;
+          }
+          if (errno != ENOENT) {
+            int issue = errno;
+            g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
+                                g_strerror(issue));
+            return;
+          }
+          remember_child(job, file, choice);
+          g_free(name);
+          name = g_steal_pointer(&choice);
+          break;
+        }
+      }
+    } else if (errno != ENOENT) {
+      int issue = errno;
+      g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
+                          g_strerror(issue));
+      return;
+    }
   }
   if (type == G_FILE_TYPE_DIRECTORY) {
     if (depth >= 128) {
@@ -286,10 +400,12 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
     issue = ESTALE;
   }
   if (!issue && !*error && !g_cancellable_set_error_if_cancelled(cancel, error) &&
-      job->replace && job->replaceable && !depth) {
+      overwrite) {
     if (fstatat(folder, name, &current, AT_SYMLINK_NOFOLLOW) ||
-        !S_ISREG(current.st_mode) || current.st_dev != job->previous.st_dev ||
-        current.st_ino != job->previous.st_ino) {
+        !S_ISREG(current.st_mode) || current.st_dev != previous.st_dev ||
+        current.st_ino != previous.st_ino ||
+        current.st_ctim.tv_sec != previous.st_ctim.tv_sec ||
+        current.st_ctim.tv_nsec != previous.st_ctim.tv_nsec) {
       issue = ESTALE;
     } else if (renameat(folder, stage, folder, name)) {
       issue = errno;
@@ -338,11 +454,59 @@ static gboolean regular_file(GFile *file, GCancellable *cancel) {
   return server_type(file, cancel, G_FILE_TYPE_REGULAR);
 }
 
+/* NULL without an error means the user skipped the item. */
+static GFile *remote_child(NetworkJob *job, GFile *target, gboolean directory,
+                           GFileInfo **replacement, GCancellable *cancel,
+                           GError **error) {
+  g_autoptr(GFileInfo) existing = move_info(target, cancel, error);
+  if (!existing) {
+    if (!g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+      return NULL;
+    }
+    g_clear_error(error);
+    return g_object_ref(target);
+  }
+  gboolean link = g_file_info_get_is_symlink(existing);
+  GFileType type = g_file_info_get_file_type(existing);
+  if (directory && !link && type == G_FILE_TYPE_DIRECTORY) {
+    return g_object_ref(target);
+  }
+  gboolean regular = !directory && !link && type == G_FILE_TYPE_REGULAR;
+  for (;;) {
+    g_autofree char *choice = ask_child(job, target, regular, cancel, error);
+    if (!choice) {
+      return NULL;
+    }
+    if (!*choice) {
+      remember_child(job, target, choice);
+      return NULL;
+    }
+    if (!strcmp(choice, "/")) {
+      *replacement = g_steal_pointer(&existing);
+      return g_object_ref(target);
+    }
+    g_autoptr(GFile) parent = g_file_get_parent(target);
+    g_autoptr(GFile) other = g_file_get_child(parent, choice);
+    if (remote_available(other, cancel, error)) {
+      remember_child(job, target, choice);
+      return g_steal_pointer(&other);
+    }
+    if (!g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_EXISTS)) {
+      return NULL;
+    }
+    g_clear_error(error);
+  }
+}
+
 static gboolean publish_file(NetworkJob *job, GFile *stage, GFile *target,
-                             unsigned depth, GCancellable *cancel, GError **error) {
+                             unsigned depth, GFileInfo *replacement,
+                             GCancellable *cancel, GError **error) {
   GFileCopyFlags flags =
       G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS;
-  if (job->replace && job->replaceable && !depth) {
+  if (replacement && !move_unchanged(target, replacement, cancel, error)) {
+    return FALSE;
+  }
+  if (replacement || (job->replace && job->replaceable && !depth)) {
     if (!regular_file(target, cancel)) {
       g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
                           "Destination changed before replacement");
@@ -374,6 +538,16 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
     g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
                         g_strerror(issue));
     return;
+  }
+  g_autoptr(GFileInfo) replacement = NULL;
+  g_autoptr(GFile) resolved = NULL;
+  if (depth && job->interactive) {
+    resolved =
+        remote_child(job, target, S_ISDIR(st.st_mode), &replacement, cancel, error);
+    if (!resolved) {
+      return;
+    }
+    target = resolved;
   }
   if (S_ISDIR(st.st_mode)) {
     if (depth >= 128) {
@@ -434,7 +608,8 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
     }
     return;
   }
-  if (job->merge && depth && !remote_available(target, cancel, error)) {
+  if (job->merge && !job->interactive && depth &&
+      !remote_available(target, cancel, error)) {
     return;
   }
   /* Read the verified descriptor even if the original pathname changes. */
@@ -468,7 +643,7 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
     record_bytes(job, count);
   }
   g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
-  if (*error || !publish_file(job, stage, target, depth, cancel, error)) {
+  if (*error || !publish_file(job, stage, target, depth, replacement, cancel, error)) {
     g_file_delete(stage, NULL, NULL);
   }
 }
@@ -503,6 +678,16 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
                         "Cannot copy links or process special files");
     return;
   }
+  g_autoptr(GFileInfo) replacement = NULL;
+  g_autoptr(GFile) resolved = NULL;
+  if (target && depth && job->interactive) {
+    resolved = remote_child(job, target, type == G_FILE_TYPE_DIRECTORY, &replacement,
+                            cancel, error);
+    if (!resolved) {
+      return;
+    }
+    target = resolved;
+  }
   if (type == G_FILE_TYPE_DIRECTORY) {
     if (depth >= 128) {
       g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TOO_MANY_LINKS,
@@ -535,7 +720,8 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
       return;
     }
   } else if (target) {
-    if (job->merge && depth && !remote_available(target, cancel, error)) {
+    if (job->merge && !job->interactive && depth &&
+        !remote_available(target, cancel, error)) {
       return;
     }
     g_autoptr(GFile) folder = g_file_get_parent(target);
@@ -563,7 +749,8 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
     }
     g_input_stream_close(G_INPUT_STREAM(input), cancel, *error ? NULL : error);
     g_output_stream_close(G_OUTPUT_STREAM(out), cancel, *error ? NULL : error);
-    if (*error || !publish_file(job, stage, target, depth, cancel, error)) {
+    if (*error ||
+        !publish_file(job, stage, target, depth, replacement, cancel, error)) {
       g_file_delete(stage, NULL, NULL);
     }
   }
@@ -571,8 +758,6 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
     g_file_delete(source, cancel, error);
   }
 }
-
-#include "move.h"
 
 static void between_servers(NetworkJob *job, GFile *file, GFile *root,
                             GCancellable *cancel, GError **error) {
@@ -634,11 +819,11 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
     g_clear_error(error);
   }
   if (job->op == DESKTOP_REMOTE_MOVE) {
-    publish_file(job, file, target, 0, cancel, error);
+    publish_file(job, file, target, 0, NULL, cancel, error);
   } else {
     remote_tree(job, file, target, 0, cancel, error);
     if (!*error && job->verify) {
-      verify_transfer(file, target, FALSE, 0, cancel, error);
+      verify_transfer(job, file, target, FALSE, 0, cancel, error);
     }
   }
 }
@@ -803,8 +988,8 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     if (!*error && (job->verify || job->op == DESKTOP_MOVE_TO_LOCAL) &&
         same_local_item(job, error)) {
       g_autoptr(GFile) destination = g_file_new_build_filename(job->local, name, NULL);
-      verify_transfer(file, destination, job->op == DESKTOP_MOVE_TO_LOCAL, 0, cancel,
-                      error);
+      verify_transfer(job, file, destination, job->op == DESKTOP_MOVE_TO_LOCAL, 0,
+                      cancel, error);
     }
     return;
   }
@@ -866,7 +1051,7 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
       return;
     }
     g_autoptr(GFile) source = g_file_new_for_path(job->local);
-    verify_transfer(source, target, job->op == DESKTOP_MOVE_TO_SERVER, 0, cancel,
+    verify_transfer(job, source, target, job->op == DESKTOP_MOVE_TO_SERVER, 0, cancel,
                     error);
   }
 }
@@ -1030,10 +1215,13 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     }
     job->op = op;
     if (option.type == ZX_ARRAY && option.heap->length == 3 &&
-        option.heap->items[2].type == ZX_BOOLEAN && option.heap->items[2].number &&
+        ((option.heap->items[2].type == ZX_BOOLEAN && option.heap->items[2].number) ||
+         (option.heap->items[2].type == ZX_NUMBER &&
+          option.heap->items[2].number == 3)) &&
         (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD || op == DESKTOP_REMOTE_COPY ||
          op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER)) {
       job->merge = TRUE;
+      job->interactive = option.heap->items[2].type == ZX_NUMBER;
     }
     if (option.type == ZX_ARRAY && option.heap->length == 3 &&
         option.heap->items[2].type == ZX_NUMBER && option.heap->items[2].number == 2) {
@@ -1122,7 +1310,23 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     cancel_network(desktop);
     return status(r, "cancelled", "Network search cancelled");
   } else {
-    if (option.type != ZX_VOID) {
+    if (option.type == ZX_ARRAY && option.heap->length == 2 &&
+        option.heap->items[0].type == ZX_NUMBER) {
+      NetworkJob *job = g_task_get_task_data(desktop->network);
+      ZxValue action = option.heap->items[1];
+      g_autofree char *name =
+          action.type == ZX_BOOLEAN ? NULL : checked_text(r, action, 8192);
+      if (action.type != ZX_BOOLEAN && (!name || !*name || strchr(name, '/') ||
+                                        !strcmp(name, ".") || !strcmp(name, ".."))) {
+        return status(r, "invalid", "Enter a single destination name");
+      }
+      if (!answer_child(job, option.heap->items[0].number,
+                        name            ? name
+                        : action.number ? "/"
+                                        : "")) {
+        return status(r, "invalid", "This conflict decision is no longer available");
+      }
+    } else if (option.type != ZX_VOID) {
       NetworkJob *job = g_task_get_task_data(desktop->network);
       if (option.type != ZX_BOOLEAN ||
           (job->op != DESKTOP_DOWNLOAD && job->op != DESKTOP_UPLOAD &&
@@ -1145,7 +1349,26 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
   if (bytes) {
     put(r, reply, "transferred", zx_number((double)bytes));
   }
+  NetworkJob *active = g_task_get_task_data(desktop->network);
+  if (!done) {
+    g_mutex_lock(&network_progress);
+    g_autofree char *uri =
+        active->collision && !active->answer ? g_strdup(active->collision) : NULL;
+    guint id = active->question;
+    gboolean replaceable = active->allow_replace;
+    g_mutex_unlock(&network_progress);
+    if (uri) {
+      ZxValue collision = zx_object(r, NULL, NULL, 0);
+      put(r, collision, "uri", zx_utf8(r, uri));
+      put(r, collision, "id", zx_number(id));
+      put(r, collision, "replaceable", zx_boolean(replaceable));
+      put(r, reply, "collision", collision);
+    }
+  }
   if (done) {
+    if (active->skipped) {
+      put(r, reply, "skipped", zx_number(active->skipped));
+    }
     GError *error = NULL;
     g_autoptr(GPtrArray) items = g_task_propagate_pointer(desktop->network, &error);
     // Only one page can be queued ahead. Keep the enumerator on worker threads.

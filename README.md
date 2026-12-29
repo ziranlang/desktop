@@ -193,7 +193,9 @@ Pass `paused: true` with `pollNetwork` to suspend a streaming transfer at its ne
 
 During uploads, downloads and server copies, `transferred` reports bytes written so far across the entire item, including nested files. It excludes verification reads and is absent until the first write. Completion still requires a successful final poll.
 
-When `exists` includes `mergeable: true`, retry with `merge: true` to combine directories during a streaming transfer. Only a top-level regular file conflict marked `replaceable: true` permits retry with `replace: true`. Replacement cannot be combined with merging. A nested filename conflict stops the transfer and leaves completed copies in place. Native server moves do not support merging.
+When `exists` includes `mergeable: true`, retry with `merge: true` to combine directories during a streaming transfer. Only a top-level regular file conflict marked `replaceable: true` permits retry with `replace: true`. Replacement cannot be combined with merging. By default, a nested filename conflict stops the transfer and leaves completed copies in place.
+
+For an interactive merge, also set `interactive: true`. When a pending reply includes `collision`, the worker waits at that child. Show its `uri` and pass its `id` back in `pollNetwork` with `decision: {id, action}`. Use `skip` to leave the source and destination alone, `keep` with a new single `name` inside `decision` to save both, or `replace` only when `collision.replaceable` is true. Continue polling the returned state, including after a decision. An occupied alternative prompts again. On a dismissed prompt send `cancelNetwork` to wake the worker. Completed replies report `skipped` when nonzero. Verification follows renamed children and leaves skipped sources and their containing directories in place on moves. Native server moves do not support merging.
 
 Pass an optional single-component `name` on a copy or move to choose the destination name. A top-level collision detected before transfer returns `exists`. The default behavior preserves the existing item.
 

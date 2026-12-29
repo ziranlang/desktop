@@ -86,6 +86,7 @@ export type NetworkRequest =
       name?: string;
       verify?: boolean;
       merge?: boolean;
+      interactive?: boolean;
       replace?: boolean;
     }
   | { op: "deleteRemote" | "trashRemote"; uri: string }
@@ -97,6 +98,7 @@ export type NetworkRequest =
       name?: string;
       verify?: boolean;
       merge?: boolean;
+      interactive?: boolean;
       replace?: boolean;
     }
   | {
@@ -106,6 +108,7 @@ export type NetworkRequest =
       name?: string;
       verify?: boolean;
       merge?: boolean;
+      interactive?: boolean;
       replace?: boolean;
     }
   | {
@@ -113,13 +116,19 @@ export type NetworkRequest =
       uri: string;
       name: string;
     }
-  | { op: "pollNetwork"; paused?: boolean }
+  | {
+      op: "pollNetwork";
+      paused?: boolean;
+      decision?: { id: number; action: "skip" | "replace" | "keep"; name?: string };
+    }
   | { op: "cancelNetwork" };
 export type NetworkState = {
   ok: true;
   pending: boolean;
   locations: NetworkLocation[];
   transferred?: number;
+  collision?: { id: number; uri: string; replaceable: boolean };
+  skipped?: number;
   text?: string;
   image?: ImageHandle;
   sourceWidth?: number;
