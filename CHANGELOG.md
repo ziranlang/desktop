@@ -4,7 +4,7 @@
 
 - Create empty files on mounted servers without replacing existing items.
 - Report available volume UUIDs before and after mounting.
-- Look up named icons in the Linux desktop theme.
+- Look up Linux theme icons and report names and icons for executable or system launchers.
 - Return the original pixel dimensions with Linux thumbnails.
 - Stream mounted directories in cancellable pages without a total entry limit.
 - Report available timestamps for files and folders on mounted servers.

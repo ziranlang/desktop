@@ -167,7 +167,7 @@ Run `sh tests/network.sh` with GVfs SMB and DNS-SD, Avahi and Python D-Bus
 installed. Private session buses isolate GVfs. Temporary Avahi records use only
 the loopback interface. The test opens no server connections.
 
-On a full Linux root, `inspectLauncher` returns the GIO command and a content version for a regular `.desktop` application file up to 256 KiB. Show the command and ask the user before sending `runLauncher` with that version. GIO launches from the checked snapshot. The provider leaves file permissions unchanged. `editLauncher` opens the Xfce editor when `launcherEditor` is available.
+On a full Linux root, `inspectLauncher` returns the GIO command and a content version for a regular `.desktop` application file up to 256 KiB. Optional `name` and theme `icon` describe eligible executable or system launchers. Show the command and ask the user before sending `runLauncher` with that version. GIO launches from the checked snapshot. The provider leaves file permissions unchanged. `editLauncher` opens the Xfce editor when `launcherEditor` is available.
 
 ### Mounted network folders
 

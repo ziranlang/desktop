@@ -967,9 +967,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   }
   if (op == DESKTOP_THEME_ICON) {
     g_autofree char *name = checked_text(r, location, 255);
-    if (!name || !*name ||
+    if (!name || !*name || *name == '.' ||
         strspn(name,
-               "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") !=
+               "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.") !=
             strlen(name) ||
         args[3].number || option.type != ZX_NUMBER ||
         !(option.number >= 1 && option.number <= DESKTOP_MAX_SIZE &&

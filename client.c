@@ -513,8 +513,12 @@ zx_value desktop_request(zx_value request) {
     }
   }
   if (op >= DESKTOP_INSPECT_LAUNCHER && op <= DESKTOP_EDIT_LAUNCHER) {
+    zx_value name = zxv_get(reply, zxv_string("name"));
+    zx_value icon = zxv_get(reply, zxv_string("icon"));
     if (op == DESKTOP_INSPECT_LAUNCHER &&
-        (!text(zxv_get(reply, zxv_string("command")), 16383) ||
+        ((!zxv_equal(name, zxv_undefined()) && !text(name, 512)) ||
+         (!zxv_equal(icon, zxv_undefined()) && !text(icon, 255)) ||
+         !text(zxv_get(reply, zxv_string("command")), 16383) ||
          !text(zxv_get(reply, zxv_string("version")), 64))) {
       return failure("protocol", "Invalid launcher details");
     }

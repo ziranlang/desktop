@@ -107,7 +107,13 @@ export type FileManagerEvent = {
   method: "" | "ShowFolders" | "ShowItems" | "ShowItemProperties";
   paths: string[];
 };
-export type LauncherInfo = { ok: true; command: string; version: string };
+export type LauncherInfo = {
+  ok: true;
+  command: string;
+  version: string;
+  name?: string;
+  icon?: string;
+};
 export const inspectLauncher = desktop_request as (request: {
   op: "inspectLauncher";
   path: string;

@@ -68,6 +68,23 @@ static ZxValue launcher_request(Desktop *desktop, DesktopCommand op, ZxValue loc
     ZxValue reply = status(r, NULL, NULL);
     put(r, reply, "command", zx_utf8(r, command));
     put(r, reply, "version", zx_utf8(r, version));
+    /* Labels are optional presentation data. Only use them for protected
+     * system launchers or the owner's explicitly executable files. */
+    if (!(st.st_mode & (S_IWGRP | S_IWOTH)) &&
+        ((st.st_uid == geteuid() && (st.st_mode & S_IXUSR)) ||
+         (st.st_uid == 0 &&
+          (g_str_has_prefix(path, "/usr/share/applications/") ||
+           g_str_has_prefix(path, "/usr/local/share/applications/"))))) {
+      const char *name = g_app_info_get_name(G_APP_INFO(info));
+      if (name && *name && strlen(name) <= 512 && !strpbrk(name, "\r\n\t")) {
+        put(r, reply, "name", zx_utf8(r, name));
+        g_autofree char *icon =
+            g_key_file_get_string(keys, "Desktop Entry", "Icon", NULL);
+        if (icon && *icon && strlen(icon) <= 255 && !strchr(icon, '/')) {
+          put(r, reply, "icon", zx_utf8(r, icon));
+        }
+      }
+    }
     return reply;
   }
   return g_app_info_launch(G_APP_INFO(info), NULL, NULL, &error) ? status(r, NULL, NULL)

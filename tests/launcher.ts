@@ -7,6 +7,10 @@ if (env("ZX_NAMESPACE_ROOT") !== "/") {
     throw "restricted launchers";
 } else {
   if (!review.ok) throw review.message;
+  if (env("ZX_EXPECT_LABEL") === "1") {
+    if (review.name !== "Test" || review.icon !== "org.example.Test")
+      throw "Missing display info";
+  } else if (review.name || review.icon) throw "Unexpected launcher label";
   if (
     !desktopCapabilities().launchers ||
     review.command.indexOf("/usr/bin/touch ") !== 0
