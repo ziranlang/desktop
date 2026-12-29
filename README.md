@@ -112,6 +112,8 @@ These operations extend the existing C99 desktop protocol. Linux reuses system
 GIO 2.84.4 and GTK 3.24.49 (LGPL-2.1-or-later) for volume monitoring, asynchronous
 mounts, authentication and process launch. The process module's spawn API lacks
 a per-launch working directory. No upstream sources or new dependencies were added.
+Pass `startupName` to request desktop startup feedback for a graphical program. On supporting displays the provider passes a launch ID to the child and cancels the notification if spawning fails. The argument vector stays unchanged.
+
 `tests/devices.ts` covers full and restricted roots. Set `GIO_USE_VFS=local` and
 `ZX_TEST_LOCAL_GIO=1` to exercise an unavailable backend without network access.
 

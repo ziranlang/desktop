@@ -650,6 +650,15 @@ static ZxValue file_request(Desktop *desktop, int fd, const char *path,
 }
 
 static ZxValue run_action(ZxRuntime *r, int fd, ZxValue words) {
+  g_autofree char *startup = NULL;
+  if (words.type == ZX_ARRAY && words.heap->length == 2 &&
+      words.heap->items[0].type == ZX_ARRAY) {
+    startup = checked_text(r, words.heap->items[1], 255);
+    if (!startup) {
+      return status(r, "invalid", "Expected an application name");
+    }
+    words = words.heap->items[0];
+  }
   struct stat st;
   if (fstat(fd, &st) || !S_ISDIR(st.st_mode) || words.type != ZX_ARRAY ||
       !words.heap->length || words.heap->length > 512) {
@@ -669,8 +678,29 @@ static ZxValue run_action(ZxRuntime *r, int fd, ZxValue words) {
   char dir[64];
   snprintf(dir, sizeof dir, "/proc/self/fd/%d", fd);
   GError *error = NULL;
-  gboolean ok =
-      g_spawn_async(dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error);
+  g_autoptr(GdkAppLaunchContext) context = NULL;
+  g_autofree char *id = NULL;
+  g_auto(GStrv) environment = NULL;
+  if (startup && toolkit()) {
+    /* Only use GAppInfo for display feedback. Spawn the original argv so that
+     * filenames containing percent signs, quotes and spaces remain literal. */
+    g_autofree char *executable = g_shell_quote(argv[0]);
+    g_autoptr(GAppInfo) info = g_app_info_create_from_commandline(
+        executable, startup, G_APP_INFO_CREATE_SUPPORTS_STARTUP_NOTIFICATION, NULL);
+    if (info) {
+      context = gdk_display_get_app_launch_context(gdk_display_get_default());
+      id = g_app_launch_context_get_startup_notify_id(G_APP_LAUNCH_CONTEXT(context),
+                                                      info, NULL);
+      if (id) {
+        environment = g_environ_setenv(g_get_environ(), "DESKTOP_STARTUP_ID", id, TRUE);
+      }
+    }
+  }
+  gboolean ok = g_spawn_async(dir, argv, environment, G_SPAWN_SEARCH_PATH, NULL, NULL,
+                              NULL, &error);
+  if (!ok && id) {
+    g_app_launch_context_launch_failed(G_APP_LAUNCH_CONTEXT(context), id);
+  }
   g_strfreev(argv);
   return ok ? status(r, NULL, NULL) : gio_error(r, error);
 }

@@ -26,10 +26,12 @@ if (env("ZX_NAMESPACE_ROOT") === "/") {
     if (
       typeof item.shouldAutomount !== "boolean" ||
       (item.shouldAutomount && (!item.volumeId || !item.canMount || item.mounted))
-    )
+    ) {
       throw "Invalid automatic mount advice";
-    if (item.uuid !== undefined && (!item.uuid || item.uuid.length > 256))
+    }
+    if (item.uuid !== undefined && (!item.uuid || item.uuid.length > 256)) {
       throw "Invalid volume UUID";
+    }
   }
   const stale = desktopDevice({ op: "eject", device: 2147483647 });
   if (stale.ok || stale.error !== "missing") {
@@ -55,6 +57,26 @@ if (env("ZX_NAMESPACE_ROOT") === "/") {
     });
     if (!run.ok) {
       throw run.message;
+    }
+  }
+  if (dir && env("ZX_TEST_STARTUP") === "1") {
+    const action = desktopRequest({
+      op: "action",
+      path: dir,
+      argv: [dir + "/inspect", "a b;%f"],
+      startupName: "Inspect files"
+    });
+    if (!action.ok) {
+      throw action.message;
+    }
+    const missing = desktopRequest({
+      op: "action",
+      path: dir,
+      argv: [dir + "/absent"],
+      startupName: "Missing"
+    });
+    if (missing.ok) {
+      throw "Missing command accepted";
     }
   }
   if (env("ZX_TEST_LOCAL_GIO") === "1") {

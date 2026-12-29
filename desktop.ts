@@ -172,7 +172,7 @@ export type DesktopRequest =
   | { op: "dismissExtensions" | "pumpExtensions" }
   | NetworkRequest
   | DeviceRequest
-  | { op: "action"; path: string; argv: string[] }
+  | { op: "action"; path: string; argv: string[]; startupName?: string }
   | { op: "devices" }
   | { op: "capabilities" | "volumes" | "activity" }
   | ({ op: "handlers" | "choose" } & DesktopLocation)

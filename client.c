@@ -480,6 +480,16 @@ zx_value desktop_request(zx_value request) {
           return failure("invalid", "Invalid command argument");
         }
       }
+      zx_value startup = zxv_get(request, zxv_string("startupName"));
+      if (!zxv_equal(startup, zxv_undefined())) {
+        if (!text(startup, 255)) {
+          return failure("invalid", "Expected an application name");
+        }
+        zx_value wrapped = zxv_array();
+        zxv_set(wrapped, zxv_number(0), option);
+        zxv_set(wrapped, zxv_number(1), startup);
+        option = wrapped;
+      }
     } else if (op == DESKTOP_ICON || op == DESKTOP_THUMBNAIL) {
       option = zxv_get(request, zxv_string("size"));
       if (!zxv_is_number(option)) {

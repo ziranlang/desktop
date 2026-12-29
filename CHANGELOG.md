@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Request desktop startup feedback when launching a graphical action.
 - Pause, resume and report bytes written while copying files and folders to, from or between mounted servers.
 - Preview text and images on mounted servers without saving local copies.
 - Allow explicit file replacement, folder merges and alternative names on mounted transfer conflicts.
