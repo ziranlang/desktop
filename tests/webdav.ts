@@ -2,6 +2,7 @@ import { env } from "../../process/command";
 import { sleep } from "../../process/process";
 import { desktopDevice, desktopNetwork, desktopHandlers } from "../desktop";
 import type { NetworkRequest } from "../desktop";
+
 const uri = env("ZX_DAV") || "";
 const directory = env("HOME") + "/Downloads";
 let connected = desktopDevice({ op: "connect", uri });
@@ -9,8 +10,10 @@ while (connected.ok && connected.pending) {
   sleep(10);
   connected = desktopDevice({ op: "pollDevice" });
 }
-if (!connected.ok || (!connected.uri && !connected.path))
+if (!connected.ok || (!connected.uri && !connected.path)) {
   throw JSON.stringify(connected);
+}
+
 function run(request: NetworkRequest) {
   let result = desktopNetwork(request);
   while (result.ok && result.pending) {
@@ -19,14 +22,16 @@ function run(request: NetworkRequest) {
   }
   return result;
 }
+
 const top = run({ op: "browseMounted", uri: connected.uri || uri });
 if (
   !top.ok ||
   top.locations.length !== 1 ||
   !top.locations[0].browse ||
   top.locations[0].name !== "Documents"
-)
+) {
   throw JSON.stringify(top);
+}
 const nested = run({ op: "browseMounted", uri: top.locations[0].uri });
 if (
   !nested.ok ||
@@ -34,125 +39,247 @@ if (
   !nested.locations[0].file ||
   nested.locations[0].size !== 11 ||
   (nested.locations[0].modified !== undefined && !(nested.locations[0].modified > 0))
-)
+) {
   throw JSON.stringify(nested);
+}
 const source = nested.locations[0].uri;
-if (nested.locations[0].canTrash || run({ op: "trashRemote", uri: source }).ok)
+if (nested.locations[0].canTrash || run({ op: "trashRemote", uri: source }).ok) {
   throw "WebDAV must refuse Trash without deleting the file";
-if (run({ op: "openRemote", uri: top.locations[0].uri }).ok) throw "Opened directory";
-if (run({ op: "openRemote", uri: "file:///etc/hosts" }).ok)
+}
+if (run({ op: "openRemote", uri: top.locations[0].uri }).ok) {
+  throw "Opened directory";
+}
+if (run({ op: "openRemote", uri: "file:///etc/hosts" }).ok) {
   throw "Opened local address";
+}
 const opened = run({ op: "openRemote", uri: source });
-if (!opened.ok) throw opened.message;
+if (!opened.ok) {
+  throw opened.message;
+}
 const apps = desktopHandlers({ op: "handlers", uri: source });
 if (
   !apps.ok ||
   apps.mime !== "text/plain" ||
   apps.defaultHandler !== "test-viewer.desktop"
-)
+) {
   throw JSON.stringify(apps);
+}
 for (const handler of [
   "../invalid.desktop",
   "missing-viewer.desktop",
   "local-only.desktop"
 ]) {
-  if (run({ op: "openRemote", uri: source, handler }).ok)
+  if (run({ op: "openRemote", uri: source, handler }).ok) {
     throw "Invalid viewer accepted";
+  }
 }
 const alternate = run({ op: "openRemote", uri: source, handler: "alternate.desktop" });
-if (!alternate.ok) throw alternate.message;
+if (!alternate.ok) {
+  throw alternate.message;
+}
 const copy = run({ verify: true, op: "download", uri: source, directory });
-if (!copy.ok) throw copy.message;
-if (run({ op: "download", uri: source, directory }).ok) throw "Destination replaced";
-if (run({ op: "download", uri: "file:///etc/hosts", directory }).ok)
+if (!copy.ok) {
+  throw copy.message;
+}
+const conflict = run({ op: "download", uri: source, directory });
+if (conflict.ok || conflict.error !== "exists") {
+  throw "Expected a download conflict";
+}
+for (const name of [".", "..", "../escaped", "bad/name", ""]) {
+  if (run({ op: "download", uri: source, directory, name }).ok) {
+    throw "Unsafe download name";
+  }
+}
+const named = run({
+  op: "download",
+  uri: source,
+  directory: env("HOME") || "",
+  name: "other.txt",
+  verify: true
+});
+if (!named.ok) {
+  throw named.message;
+}
+if (run({ op: "download", uri: "file:///etc/hosts", directory }).ok) {
   throw "Not a mounted server";
+}
 const root = connected.uri || uri;
 const create = run({ op: "createRemoteFolder", uri: root, name: "New folder" });
-if (!create.ok) throw create.message;
-if (run({ op: "createRemoteFolder", uri: root, name: "../outside" }).ok)
+if (!create.ok) {
+  throw create.message;
+}
+if (run({ op: "createRemoteFolder", uri: root, name: "../outside" }).ok) {
   throw "Invalid name accepted";
+}
 const local = directory + "/file name.txt";
 const put = run({ verify: true, op: "upload", uri: root, source: local });
-if (!put.ok) throw put.message;
-if (run({ op: "upload", uri: root, source: local }).ok) throw "Upload replaced file";
+if (!put.ok) {
+  throw put.message;
+}
+if (run({ op: "upload", uri: root, source: local }).ok) {
+  throw "Upload replaced file";
+}
 const check = run({ op: "browseMounted", uri: root });
-if (!check.ok || check.locations.length !== 3) throw JSON.stringify(check);
-if (run({ op: "browseMounted", uri: root, pageSize: 0 }).ok) throw "Invalid page size";
+if (!check.ok || check.locations.length !== 3) {
+  throw JSON.stringify(check);
+}
+if (run({ op: "browseMounted", uri: root, pageSize: 0 }).ok) {
+  throw "Invalid page size";
+}
 let page = desktopNetwork({ op: "browseMounted", uri: root, pageSize: 1 });
 const seen: string[] = [];
 while (page.ok) {
-  if (page.locations.length > 1) throw "Page overflow";
-  for (const item of page.locations) seen.push(item.uri);
-  if (!page.pending) break;
+  if (page.locations.length > 1) {
+    throw "Page overflow";
+  }
+  for (const item of page.locations) {
+    seen.push(item.uri);
+  }
+  if (!page.pending) {
+    break;
+  }
   sleep(10);
   page = desktopNetwork({ op: "pollNetwork" });
 }
-if (!page.ok || seen.length !== 3) throw JSON.stringify(page);
-for (const item of check.locations)
-  if (!seen.includes(item.uri)) throw "Missing page entry";
+if (!page.ok || seen.length !== 3) {
+  throw JSON.stringify(page);
+}
+for (const item of check.locations) {
+  if (!seen.includes(item.uri)) {
+    throw "Missing page entry";
+  }
+}
 for (const entry of check.locations) {
-  if (!entry.file) continue;
-  if (run({ op: "renameRemote", uri: entry.uri, name: "Documents" }).ok)
+  if (!entry.file) {
+    continue;
+  }
+  if (run({ op: "renameRemote", uri: entry.uri, name: "Documents" }).ok) {
     throw "Replaced folder";
+  }
   const rename = run({ op: "renameRemote", uri: entry.uri, name: "uploaded.txt" });
-  if (!rename.ok) throw rename.message;
+  if (!rename.ok) {
+    throw rename.message;
+  }
 }
 const docs = top.locations[0].uri;
 const destination = check.locations.find((entry) => entry.name === "New folder");
-if (!destination) throw "Missing destination";
+if (!destination) {
+  throw "Missing destination";
+}
 const duplicate = run({
   verify: true,
   op: "copyRemote",
   uri: docs,
-  destination: destination.uri
+  destination: destination.uri,
+  name: "Other folder"
 });
-if (!duplicate.ok) throw duplicate.message;
-if (run({ op: "copyRemote", uri: docs, destination: destination.uri }).ok)
+if (!duplicate.ok) {
+  throw duplicate.message;
+}
+if (
+  run({
+    op: "copyRemote",
+    uri: docs,
+    destination: destination.uri,
+    name: "Other folder"
+  }).ok
+) {
   throw "Replaced copy";
-if (run({ op: "copyRemote", uri: docs, destination: docs }).ok)
+}
+if (run({ op: "copyRemote", uri: docs, destination: docs }).ok) {
   throw "Copied into itself";
-if (run({ op: "moveRemote", uri: docs, destination: "file:///tmp" }).ok)
+}
+if (run({ op: "moveRemote", uri: docs, destination: "file:///tmp" }).ok) {
   throw "Accepted local destination";
+}
 const copyList = run({ op: "browseMounted", uri: destination.uri });
-if (!copyList.ok || copyList.locations.length !== 1) throw JSON.stringify(copyList);
+if (!copyList.ok || copyList.locations.length !== 1) {
+  throw JSON.stringify(copyList);
+}
+if (copyList.locations[0].name !== "Other folder") {
+  throw "Wrong copy name";
+}
+const upload = run({
+  op: "upload",
+  uri: destination.uri,
+  source: local,
+  name: "other.txt",
+  verify: true
+});
+if (!upload.ok) {
+  throw upload.message;
+}
 const copied = copyList.locations[0].uri;
 const copiedFiles = run({ op: "browseMounted", uri: copied });
-if (!copiedFiles.ok || copiedFiles.locations[0].size !== 11)
+if (!copiedFiles.ok || copiedFiles.locations[0].size !== 11) {
   throw JSON.stringify(copiedFiles);
+}
 const move = run({
   op: "moveRemote",
   uri: copiedFiles.locations[0].uri,
   destination: destination.uri
 });
-if (!move.ok) throw move.message;
+if (!move.ok) {
+  throw move.message;
+}
 const afterMove = run({ op: "browseMounted", uri: copied });
-if (!afterMove.ok || afterMove.locations.length !== 0) throw "Move retained original";
-if (run({ op: "trashRemote", uri: root }).ok) throw "Trashed root";
-if (run({ op: "deleteRemote", uri: root }).ok) throw "Deleted root";
+if (!afterMove.ok || afterMove.locations.length !== 0) {
+  throw "Move retained original";
+}
+if (run({ op: "trashRemote", uri: root }).ok) {
+  throw "Trashed root";
+}
+if (run({ op: "deleteRemote", uri: root }).ok) {
+  throw "Deleted root";
+}
 const remove = run({ op: "deleteRemote", uri: destination.uri });
-if (!remove.ok) throw remove.message;
-if (run({ op: "moveToLocal", uri: root, directory }).ok) throw "Moved mount root";
-if (run({ op: "moveToLocal", uri: source, directory }).ok) throw "Replaced local file";
-if (run({ op: "moveToServer", uri: docs, source: local }).ok)
+if (!remove.ok) {
+  throw remove.message;
+}
+if (run({ op: "moveToLocal", uri: root, directory }).ok) {
+  throw "Moved mount root";
+}
+if (run({ op: "moveToLocal", uri: source, directory }).ok) {
+  throw "Replaced local file";
+}
+if (run({ op: "moveToServer", uri: docs, source: local }).ok) {
   throw "Replaced server file";
+}
 const receive = run({ op: "moveToLocal", uri: docs, directory });
-if (!receive.ok) throw receive.message;
+if (!receive.ok) {
+  throw receive.message;
+}
 const afterDownload = run({ op: "browseMounted", uri: root });
-if (!afterDownload.ok || afterDownload.locations.length !== 1)
+if (!afterDownload.ok || afterDownload.locations.length !== 1) {
   throw "Retained server folder";
+}
 const send = run({ op: "moveToServer", uri: root, source: directory + "/Documents" });
-if (!send.ok) throw send.message;
+if (!send.ok) {
+  throw send.message;
+}
 const final = run({ op: "browseMounted", uri: root });
-if (!final.ok || final.locations.length !== 2) throw JSON.stringify(final);
+if (!final.ok || final.locations.length !== 2) {
+  throw JSON.stringify(final);
+}
 const blank = run({ op: "createRemoteFile", uri: root, name: "Blank file" });
-if (!blank.ok) throw blank.message;
-if (run({ op: "createRemoteFile", uri: root, name: "../outside" }).ok)
+if (!blank.ok) {
+  throw blank.message;
+}
+if (run({ op: "createRemoteFile", uri: root, name: "../outside" }).ok) {
   throw "Invalid name accepted";
-if (run({ op: "createRemoteFile", uri: root, name: "uploaded.txt" }).ok)
+}
+if (run({ op: "createRemoteFile", uri: root, name: "uploaded.txt" }).ok) {
   throw "Overwrote file";
+}
 const listing = run({ op: "browseMounted", uri: root });
-if (!listing.ok) throw listing.message;
+if (!listing.ok) {
+  throw listing.message;
+}
 const entry = listing.locations.find((item) => item.name === "Blank file");
-if (!entry || !entry.file || entry.size !== 0) throw "Expected empty file";
-if (!run({ op: "deleteRemote", uri: entry.uri }).ok) throw "Cannot remove empty file";
+if (!entry || !entry.file || entry.size !== 0) {
+  throw "Expected empty file";
+}
+if (!run({ op: "deleteRemote", uri: entry.uri }).ok) {
+  throw "Cannot remove empty file";
+}
 console.log("WebDAV transfer, move, recursive deletion and conflict checks passed");

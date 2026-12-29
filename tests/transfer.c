@@ -14,12 +14,12 @@ int main(void) {
   g_assert_cmpint(home, >=, 0);
   int downloads = fs_open_rooted(home, "/Downloads");
   g_assert_cmpint(downloads, >=, 0);
-  download_item(text, downloads, 0, cancel, &error);
+  download_item(text, downloads, 0, NULL, cancel, &error);
   g_assert_no_error(error);
   close(downloads);
-  download_item(docs, home, 0, cancel, &error);
+  download_item(docs, home, 0, NULL, cancel, &error);
   g_assert_no_error(error);
-  download_item(docs, home, 0, cancel, &error);
+  download_item(docs, home, 0, NULL, cancel, &error);
   g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
   g_clear_error(&error);
   int folder = fs_open_rooted(home, "/Documents");
@@ -74,7 +74,7 @@ int main(void) {
   g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
   g_clear_error(&error);
   g_assert_true(g_file_query_exists(text, NULL));
-  download_item(copy, home, 0, cancel, &error);
+  download_item(copy, home, 0, NULL, cancel, &error);
   g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
   close(home);
   return 0;

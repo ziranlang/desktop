@@ -102,6 +102,8 @@ typedef struct {
   DesktopCommand op;
   char *name;
   char *local;
+  char *target_name;
+  gboolean conflict;
   gboolean verify;
   guint page_size;
   GFileEnumerator *cursor;
@@ -115,6 +117,7 @@ static void free_network_job(gpointer data) {
   }
   g_clear_object(&job->cursor);
   g_free(job->local);
+  g_free(job->target_name);
   g_free(job->name);
   free(job->uri);
   g_free(job);
@@ -122,9 +125,11 @@ static void free_network_job(gpointer data) {
 
 /* Keep the receiving directory open while the remote read is pending. Only
  * publish a complete file and never replace an existing destination. */
-static void download_item(GFile *file, int folder, unsigned depth, GCancellable *cancel,
+static void download_item(GFile *file, int folder, unsigned depth,
+                          const char *target_name, GCancellable *cancel,
                           GError **error) {
-  g_autofree char *name = g_file_get_basename(file);
+  g_autofree char *name =
+      target_name ? g_strdup(target_name) : g_file_get_basename(file);
   if (!name || !*name || strchr(name, '/') || !strcmp(name, ".") ||
       !strcmp(name, "..")) {
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME,
@@ -181,7 +186,7 @@ static void download_item(GFile *file, int folder, unsigned depth, GCancellable 
                             "Invalid server child location");
         break;
       }
-      download_item(child, target, depth + 1, cancel, error);
+      download_item(child, target, depth + 1, NULL, cancel, error);
     }
     close(target);
     if (*error && !depth) {
@@ -482,7 +487,8 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
   if (!mount) {
     return;
   }
-  g_autofree char *name = g_file_get_basename(file);
+  g_autofree char *name =
+      job->target_name ? g_strdup(job->target_name) : g_file_get_basename(file);
   if (!name || !*name || strchr(name, '/') || !strcmp(name, ".") ||
       !strcmp(name, "..")) {
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
@@ -491,6 +497,7 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
   }
   g_autoptr(GFile) target = g_file_get_child(directory, name);
   if (!remote_available(target, cancel, error)) {
+    job->conflict = g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_EXISTS);
     return;
   }
   if (job->op == DESKTOP_REMOTE_MOVE) {
@@ -558,10 +565,19 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
         return;
       }
     }
-    download_item(file, job->fd, 0, cancel, error);
+    g_autofree char *name =
+        job->target_name ? g_strdup(job->target_name) : g_file_get_basename(file);
+    struct stat st;
+    if (name && *name && !strchr(name, '/') && strcmp(name, ".") &&
+        strcmp(name, "..") && !fstatat(job->fd, name, &st, AT_SYMLINK_NOFOLLOW)) {
+      job->conflict = TRUE;
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                          "Destination already exists");
+      return;
+    }
+    download_item(file, job->fd, 0, name, cancel, error);
     if (!*error && (job->verify || job->op == DESKTOP_MOVE_TO_LOCAL) &&
         same_local_item(job, error)) {
-      g_autofree char *name = g_file_get_basename(file);
       g_autoptr(GFile) destination = g_file_new_build_filename(job->local, name, NULL);
       verify_transfer(file, destination, job->op == DESKTOP_MOVE_TO_LOCAL, 0, cancel,
                       error);
@@ -582,12 +598,14 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
                         "Select an item inside the mounted folder");
     return;
   }
-  g_autoptr(GFile) target = g_file_get_child(directory, job->name);
+  g_autoptr(GFile) target =
+      g_file_get_child(directory, job->target_name ? job->target_name : job->name);
   if (job->op == DESKTOP_REMOTE_MKDIR) {
     g_file_make_directory(target, cancel, error);
     return;
   }
   if (!remote_available(target, cancel, error)) {
+    job->conflict = g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_EXISTS);
     return;
   }
   if (job->op == DESKTOP_REMOTE_CREATE) {
@@ -772,6 +790,19 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
                                            : DESKTOP_REMOTE_COPY;
     }
     job->op = op;
+    if (option.type == ZX_ARRAY && option.heap->length == 2 &&
+        (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD || op == DESKTOP_REMOTE_COPY ||
+         op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER ||
+         op == DESKTOP_REMOTE_MOVE)) {
+      job->target_name = checked_text(r, option.heap->items[1], 8192);
+      const char *name = job->target_name;
+      if (!name || !*name || strchr(name, '/') || !strcmp(name, ".") ||
+          !strcmp(name, "..")) {
+        free_network_job(job);
+        return status(r, "invalid", "Enter a single destination name");
+      }
+      option = option.heap->items[0];
+    }
     if (op == DESKTOP_MOUNTED_BROWSE && option.type != ZX_VOID) {
       if (option.type != ZX_NUMBER || !(option.number >= 1 && option.number <= 16384 &&
                                         option.number == (int)option.number)) {
@@ -867,6 +898,10 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       put(r, reply, "pending", zx_boolean(TRUE));
     }
     if (!items) {
+      if (finished->conflict && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_EXISTS)) {
+        g_clear_error(&error);
+        return status(r, "exists", "Destination already exists");
+      }
       return gio_error(r, error);
     }
     for (guint i = 0; i < items->len; i++) {

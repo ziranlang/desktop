@@ -9,6 +9,7 @@ export type DesktopError = {
     | "denied"
     | "invalid"
     | "missing"
+    | "exists"
     | "cancelled"
     | "limit"
     | "io"
@@ -77,12 +78,25 @@ export type NetworkRequest =
       op: "copyRemote" | "moveRemote";
       uri: string;
       destination: string;
+      name?: string;
       verify?: boolean;
     }
   | { op: "deleteRemote" | "trashRemote"; uri: string }
   | { op: "openRemote"; uri: string; handler?: string }
-  | { op: "download" | "moveToLocal"; uri: string; directory: string; verify?: boolean }
-  | { op: "upload" | "moveToServer"; uri: string; source: string; verify?: boolean }
+  | {
+      op: "download" | "moveToLocal";
+      uri: string;
+      directory: string;
+      name?: string;
+      verify?: boolean;
+    }
+  | {
+      op: "upload" | "moveToServer";
+      uri: string;
+      source: string;
+      name?: string;
+      verify?: boolean;
+    }
   | {
       op: "createRemoteFile" | "createRemoteFolder" | "renameRemote";
       uri: string;

@@ -186,6 +186,8 @@ existing entry. Use `upload` with a destination folder `uri` and absolute local 
 Run `tests/webdav.py` with system Python, libphodav 3, PyGObject and GVfs,
 passing the Ziran runner, `run` and `tests/webdav.ts` from the Projects root.
 
+Pass an optional single-component `name` on a copy or move to choose the destination name. A top-level collision detected before transfer returns `exists`. The provider never overwrites the existing item.
+
 Set `verify: true` on `download`, `upload` or `copyRemote` to compare the published files byte for byte with their sources. A failed check leaves both copies for inspection.
 
 `moveToLocal` and `moveToServer` accept the same arguments as `download` and `upload`. They compare each published file byte for byte and recheck its metadata before removing the source. A cancelled folder move can leave items split between both locations.
