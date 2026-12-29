@@ -105,7 +105,7 @@ typedef struct {
   char *target_name;
   gboolean paused;
   guint64 transferred;
-  gboolean conflict;
+  gboolean conflict, mergeable, merge;
   char *excerpt;
   GdkPixbuf *preview;
   int width, height;
@@ -209,7 +209,7 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
     if (!children) {
       return;
     }
-    if (mkdirat(folder, name, 0700)) {
+    if (mkdirat(folder, name, 0700) && !(job->merge && errno == EEXIST)) {
       int issue = errno;
       g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(issue),
                           g_strerror(issue));
@@ -297,8 +297,38 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
   }
 }
 
-/* Publish each file independently. A failed directory transfer leaves completed
- * children intact and never merges into a pre-existing directory. */
+static gboolean remote_available(GFile *target, GCancellable *cancel, GError **error) {
+  g_autoptr(GFileInfo) info =
+      g_file_query_info(target, "standard::type,standard::size",
+                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+  if (info) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                        "Destination already exists");
+  } else if (g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+    g_clear_error(error);
+    return TRUE;
+  }
+  return FALSE;
+}
+
+static gboolean server_folder(GFile *file, GCancellable *cancel) {
+  g_autoptr(GFileInfo) info =
+      g_file_query_info(file, "standard::type,standard::size,standard::is-symlink",
+                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, NULL);
+  return info && g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY &&
+         !g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK);
+}
+
+/* Existing directories require explicit consent. Never reuse a link or
+ * overwrite a file, including when a child changes type mid-transfer. */
+static gboolean prepare_folder(NetworkJob *job, GFile *target, GCancellable *cancel,
+                               GError **error) {
+  if (job->merge && server_folder(target, cancel)) {
+    return TRUE;
+  }
+  return g_file_make_directory(target, cancel, error);
+}
+
 static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target,
                         unsigned depth, GCancellable *cancel, GError **error) {
   if (!transfer_ready_for_io(job, cancel, error)) {
@@ -328,7 +358,7 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
                           g_strerror(issue));
       return;
     }
-    if (!g_file_make_directory(target, cancel, error)) {
+    if (!prepare_folder(job, target, cancel, error)) {
       closedir(children);
       return;
     }
@@ -372,6 +402,9 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
   }
   GFileCopyFlags flags =
       G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS;
+  if (job->merge && depth && !remote_available(target, cancel, error)) {
+    return;
+  }
   /* Read the verified descriptor even if the original pathname changes. */
   g_autofree char *uuid = g_uuid_string_random();
   g_autofree char *name = g_strconcat(".zx-upload-", uuid, NULL);
@@ -438,7 +471,7 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
     g_autoptr(GFileEnumerator) children =
         g_file_enumerate_children(source, "standard::name,standard::size",
                                   G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
-    if (!children || (target && !g_file_make_directory(target, cancel, error))) {
+    if (!children || (target && !prepare_folder(job, target, cancel, error))) {
       return;
     }
     while (!*error && !g_cancellable_set_error_if_cancelled(cancel, error)) {
@@ -461,6 +494,9 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
       return;
     }
   } else if (target) {
+    if (job->merge && depth && !remote_available(target, cancel, error)) {
+      return;
+    }
     g_autoptr(GFile) folder = g_file_get_parent(target);
     g_autofree char *uuid = g_uuid_string_random();
     g_autofree char *name = g_strconcat(".zx-copy-", uuid, NULL);
@@ -496,20 +532,6 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
   if (!target) {
     g_file_delete(source, cancel, error);
   }
-}
-
-static gboolean remote_available(GFile *target, GCancellable *cancel, GError **error) {
-  g_autoptr(GFileInfo) info =
-      g_file_query_info(target, "standard::type,standard::size",
-                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
-  if (info) {
-    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
-                        "Destination already exists");
-  } else if (g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
-    g_clear_error(error);
-    return TRUE;
-  }
-  return FALSE;
 }
 
 #include "move.h"
@@ -562,7 +584,14 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
   g_autoptr(GFile) target = g_file_get_child(directory, name);
   if (!remote_available(target, cancel, error)) {
     job->conflict = g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_EXISTS);
-    return;
+    job->mergeable = job->conflict && job->op == DESKTOP_REMOTE_COPY &&
+                     !g_file_equal(target, file) && !g_file_has_prefix(file, target) &&
+                     server_folder(target, cancel) && server_folder(file, cancel);
+    if (!job->merge || !job->mergeable) {
+      return;
+    }
+    job->conflict = FALSE;
+    g_clear_error(error);
   }
   if (job->op == DESKTOP_REMOTE_MOVE) {
     g_file_move(file, target,
@@ -722,10 +751,13 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     struct stat st;
     if (name && *name && !strchr(name, '/') && strcmp(name, ".") &&
         strcmp(name, "..") && !fstatat(job->fd, name, &st, AT_SYMLINK_NOFOLLOW)) {
-      job->conflict = TRUE;
-      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
-                          "Destination already exists");
-      return;
+      job->mergeable = S_ISDIR(st.st_mode) && server_folder(file, cancel);
+      if (!job->merge || !job->mergeable) {
+        job->conflict = TRUE;
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                            "Destination already exists");
+        return;
+      }
     }
     download_item(job, file, job->fd, 0, name, cancel, error);
     if (!*error && (job->verify || job->op == DESKTOP_MOVE_TO_LOCAL) &&
@@ -757,8 +789,17 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
     return;
   }
   if (!remote_available(target, cancel, error)) {
+    struct stat source;
     job->conflict = g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_EXISTS);
-    return;
+    job->mergeable = job->conflict &&
+                     (job->op == DESKTOP_UPLOAD || job->op == DESKTOP_MOVE_TO_SERVER) &&
+                     !fstat(job->fd, &source) && S_ISDIR(source.st_mode) &&
+                     server_folder(target, cancel);
+    if (!job->merge || !job->mergeable) {
+      return;
+    }
+    job->conflict = FALSE;
+    g_clear_error(error);
   }
   if (job->op == DESKTOP_REMOTE_CREATE) {
     g_autoptr(GFileOutputStream) out =
@@ -943,16 +984,24 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
                                            : DESKTOP_REMOTE_COPY;
     }
     job->op = op;
-    if (option.type == ZX_ARRAY && option.heap->length == 2 &&
+    if (option.type == ZX_ARRAY && option.heap->length == 3 &&
+        option.heap->items[2].type == ZX_BOOLEAN && option.heap->items[2].number &&
+        (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD || op == DESKTOP_REMOTE_COPY ||
+         op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER)) {
+      job->merge = TRUE;
+    }
+    if (option.type == ZX_ARRAY && (option.heap->length == 2 || job->merge) &&
         (op == DESKTOP_DOWNLOAD || op == DESKTOP_UPLOAD || op == DESKTOP_REMOTE_COPY ||
          op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER ||
          op == DESKTOP_REMOTE_MOVE)) {
-      job->target_name = checked_text(r, option.heap->items[1], 8192);
-      const char *name = job->target_name;
-      if (!name || !*name || strchr(name, '/') || !strcmp(name, ".") ||
-          !strcmp(name, "..")) {
-        free_network_job(job);
-        return status(r, "invalid", "Enter a single destination name");
+      if (!job->merge || option.heap->items[1].type != ZX_VOID) {
+        job->target_name = checked_text(r, option.heap->items[1], 8192);
+        const char *name = job->target_name;
+        if (!name || !*name || strchr(name, '/') || !strcmp(name, ".") ||
+            !strcmp(name, "..")) {
+          free_network_job(job);
+          return status(r, "invalid", "Enter a single destination name");
+        }
       }
       option = option.heap->items[0];
     }
@@ -1067,7 +1116,11 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     if (!items) {
       if (finished->conflict && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_EXISTS)) {
         g_clear_error(&error);
-        return status(r, "exists", "Destination already exists");
+        ZxValue conflict = status(r, "exists", "Destination already exists");
+        if (finished->mergeable) {
+          put(r, conflict, "mergeable", zx_boolean(TRUE));
+        }
+        return conflict;
       }
       return gio_error(r, error);
     }

@@ -192,6 +192,8 @@ Pass `paused: true` with `pollNetwork` to suspend a streaming transfer at its ne
 
 During uploads, downloads and server copies, `transferred` reports bytes written so far across the entire item, including nested files. It excludes verification reads and is absent until the first write. Completion still requires a successful final poll.
 
+When `exists` includes `mergeable: true`, retry with `merge: true` to combine directories during a streaming transfer. Existing files are never overwritten. A nested filename conflict stops the transfer and leaves completed copies in place. Native server moves do not support merging.
+
 Pass an optional single-component `name` on a copy or move to choose the destination name. A top-level collision detected before transfer returns `exists`. The provider never overwrites the existing item.
 
 Set `verify: true` on `download`, `upload` or `copyRemote` to compare the published files byte for byte with their sources. A failed check leaves both copies for inspection.

@@ -205,7 +205,25 @@ const destination = check.locations.find((entry) => entry.name === "New folder")
 if (!destination) {
   throw "Missing destination";
 }
+const createMerge = run({
+  op: "createRemoteFolder",
+  uri: destination.uri,
+  name: "Other folder"
+});
+if (!createMerge.ok) {
+  throw createMerge.message;
+}
+const offer = run({
+  op: "copyRemote",
+  uri: docs,
+  destination: destination.uri,
+  name: "Other folder"
+});
+if (offer.ok || !offer.mergeable || offer.error !== "exists") {
+  throw "Missing merge offer";
+}
 const duplicate = run({
+  merge: true,
   verify: true,
   op: "copyRemote",
   uri: docs,
@@ -227,6 +245,20 @@ if (
   }).ok
 ) {
   throw "Replaced copy";
+}
+if (
+  run({
+    op: "copyRemote",
+    uri: docs,
+    destination: destination.uri,
+    name: "Other folder",
+    merge: true
+  }).ok
+) {
+  throw "Replaced nested file";
+}
+if (run({ op: "copyRemote", uri: docs, destination: root, merge: true }).ok) {
+  throw "Merged directory into itself";
 }
 if (run({ op: "copyRemote", uri: docs, destination: docs }).ok) {
   throw "Copied into itself";

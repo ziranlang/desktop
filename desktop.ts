@@ -15,6 +15,7 @@ export type DesktopError = {
     | "io"
     | "protocol";
   message: string;
+  mergeable?: boolean;
 };
 export type DesktopHandler = { id: string; name: string };
 export type DesktopVolume = {
@@ -81,6 +82,7 @@ export type NetworkRequest =
       destination: string;
       name?: string;
       verify?: boolean;
+      merge?: boolean;
     }
   | { op: "deleteRemote" | "trashRemote"; uri: string }
   | { op: "openRemote"; uri: string; handler?: string }
@@ -90,6 +92,7 @@ export type NetworkRequest =
       directory: string;
       name?: string;
       verify?: boolean;
+      merge?: boolean;
     }
   | {
       op: "upload" | "moveToServer";
@@ -97,6 +100,7 @@ export type NetworkRequest =
       source: string;
       name?: string;
       verify?: boolean;
+      merge?: boolean;
     }
   | {
       op: "createRemoteFile" | "createRemoteFolder" | "renameRemote";

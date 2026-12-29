@@ -501,13 +501,22 @@ zx_value desktop_request(zx_value request) {
       op == DESKTOP_MOVE_TO_LOCAL || op == DESKTOP_MOVE_TO_SERVER ||
       op == DESKTOP_REMOTE_MOVE) {
     zx_value name = zxv_get(request, zxv_string("name"));
-    if (!zxv_equal(name, zxv_undefined())) {
-      if (!text(name, 8192)) {
+    zx_value merge = zxv_get(request, zxv_string("merge"));
+    if (!zxv_equal(merge, zxv_undefined()) &&
+        (!is_boolean(merge) || op == DESKTOP_REMOTE_MOVE)) {
+      return failure("invalid", "Expected a merge flag for a streaming transfer");
+    }
+    int merging = zxv_equal(merge, zxv_boolean(1));
+    if (merging || !zxv_equal(name, zxv_undefined())) {
+      if (!zxv_equal(name, zxv_undefined()) && !text(name, 8192)) {
         return failure("invalid", "Expected a destination name");
       }
       zx_value pair = zxv_array();
       zxv_set(pair, zxv_number(0), option);
       zxv_set(pair, zxv_number(1), name);
+      if (merging) {
+        zxv_set(pair, zxv_number(2), merge);
+      }
       option = pair;
     }
   }
