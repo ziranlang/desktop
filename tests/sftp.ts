@@ -76,3 +76,93 @@ if (!check?.canChmod || check.mode !== 0o600 || check.revision === file.revision
   throw JSON.stringify(check);
 }
 console.log("SFTP permission edits, stale selection and link checks passed");
+
+function requireEntry(name: string) {
+  const item = entries().find((entry) => entry.name === name);
+  if (!item?.revision) {
+    throw "Missing entry " + name;
+  }
+  return { ...item, revision: item.revision };
+}
+
+function success(request: NetworkRequest) {
+  const state = run(request);
+  if (!state.ok) {
+    throw request.op + ": " + state.message;
+  }
+  return state;
+}
+
+const doc = requireEntry("document.txt");
+const make: NetworkRequest = {
+  op: "linkRemote",
+  uri: doc.uri,
+  expected: doc.revision,
+  destination: folder,
+  name: "Link to document.txt"
+};
+success(make);
+if (run(make).ok || run({ ...make, name: "../escape" }).ok) {
+  throw "Unsafe link name";
+}
+const made = requireEntry("Link to document.txt");
+if (!made.link || made.linkTarget !== "document.txt") {
+  throw JSON.stringify(made);
+}
+const resolve: NetworkRequest = {
+  op: "resolveRemote",
+  uri: made.uri,
+  expected: made.revision
+};
+const target = success(resolve).locations[0];
+if (
+  !target.file ||
+  target.uri !== doc.uri ||
+  run({ ...resolve, expected: link.revision }).ok
+) {
+  throw JSON.stringify(target);
+}
+success({
+  op: "copyRemote",
+  uri: made.uri,
+  expected: made.revision,
+  destination: folder,
+  name: "link copy",
+  verify: true
+});
+if (requireEntry("link copy").linkTarget !== made.linkTarget) {
+  throw "Copy followed link";
+}
+success({ op: "createRemoteFolder", uri: folder, name: "Nested folder" });
+const sub = requireEntry("Nested folder");
+success({ ...make, destination: sub.uri, name: "other" });
+success({
+  ...make,
+  uri: sub.uri,
+  expected: requireEntry(sub.name).revision,
+  name: "folder shortcut"
+});
+const folderLink = requireEntry("folder shortcut");
+const dir = success({ ...resolve, uri: folderLink.uri, expected: folderLink.revision })
+  .locations[0];
+if (!dir.browse || dir.uri !== sub.uri) {
+  throw JSON.stringify(dir);
+}
+success({
+  op: "copyRemote",
+  uri: sub.uri,
+  expected: requireEntry(sub.name).revision,
+  destination: folder,
+  name: "Nested copy",
+  verify: true
+});
+console.log(
+  "SFTP link creation, guarded resolution and verified no-follow copies passed"
+);
+
+for (const name of ["cycle", "missing", "outside"]) {
+  const bad = listing.find((item) => item.name === name);
+  if (bad?.revision && run({ ...resolve, uri: bad.uri, expected: bad.revision }).ok) {
+    throw "Resolved invalid link " + name;
+  }
+}

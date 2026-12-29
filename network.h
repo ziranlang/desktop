@@ -186,8 +186,7 @@ static void free_network_job(gpointer data) {
 
 #include "move.h"
 
-#define REVISION_INFO                                                                  \
-  MOVE_INFO ",standard::symlink-target,unix::mode,unix::uid,unix::gid"
+#define REVISION_INFO MOVE_INFO ",unix::mode,unix::uid,unix::gid"
 
 // Bind a listing to its exact address and the identity fields the backend
 // exposes. NUL-terminated key/value pairs distinguish absent and empty values.
@@ -232,10 +231,12 @@ static gboolean selected_revision(NetworkJob *job, GFileInfo *info, GError **err
 static GFileInfo *transfer_info(NetworkJob *job, GFile *file, unsigned depth,
                                 GCancellable *cancel, GError **error) {
   gboolean check = !depth && job->expected;
-  GFileInfo *info = g_file_query_info(
-      file,
-      check ? REVISION_INFO : "standard::type,standard::size,standard::is-symlink",
-      G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+  GFileInfo *info =
+      g_file_query_info(file,
+                        check ? REVISION_INFO
+                              : "standard::type,standard::size,standard::is-symlink,"
+                                "standard::symlink-target",
+                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
   if (info && check && !selected_revision(job, info, error)) {
     g_clear_object(&info);
   }
@@ -774,14 +775,28 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
   }
   GFileType type =
       g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_STANDARD_TYPE);
-  if (!target && mounted_link(info)) {
-    g_file_delete(source, cancel, error);
+  if (mounted_link(info)) {
+    if (target) {
+      const char *text = g_file_info_get_symlink_target(info);
+      g_autoptr(GMount) mount = g_file_find_enclosing_mount(source, cancel, error);
+      if (!mount) {
+        return;
+      }
+      g_autoptr(GFile) root = g_mount_get_root(mount);
+      if (!text || !*text || !g_file_has_prefix(target, root)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                            "Copy symbolic links within the same mounted server");
+        return;
+      }
+      g_file_make_symbolic_link(target, text, cancel, error);
+    } else {
+      g_file_delete(source, cancel, error);
+    }
     return;
   }
-  if (mounted_link(info) ||
-      (type != G_FILE_TYPE_DIRECTORY && type != G_FILE_TYPE_REGULAR)) {
+  if (type != G_FILE_TYPE_DIRECTORY && type != G_FILE_TYPE_REGULAR) {
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                        "Cannot copy links or process special files");
+                        "Cannot process special files");
     return;
   }
   g_autoptr(GFileInfo) replacement = NULL;
@@ -914,6 +929,134 @@ static void change_permissions(NetworkJob *job, GFile *file, GCancellable *cance
   }
 }
 
+/* Keep the payload in the server's filename space. Never put a URI, a local
+ * FUSE path or credentials in a symbolic link. */
+static char *server_link_path(GFile *root, GFile *directory, const char *path) {
+  g_autofree char *from = g_file_get_relative_path(root, directory);
+  if (!from) {
+    return g_strdup(path);
+  }
+  g_auto(GStrv) a = g_strsplit(from, "/", -1);
+  g_auto(GStrv) b = g_strsplit(path, "/", -1);
+  guint i = 0;
+  while (a[i] && b[i] && !strcmp(a[i], b[i])) {
+    i++;
+  }
+  GString *relative = g_string_new(NULL);
+  for (guint j = i; a[j]; j++) {
+    g_string_append(relative, "../");
+  }
+  for (; b[i]; i++) {
+    g_string_append(relative, b[i]);
+    if (b[i + 1]) {
+      g_string_append_c(relative, '/');
+    }
+  }
+  if (!relative->len) {
+    g_string_append_c(relative, '.');
+  }
+  return g_string_free(relative, FALSE);
+}
+
+/* Resolve one component at a time, including links in a target's parents.
+ * This is an explicit Open operation only. Never interpret a target as a URI. */
+static GFileInfo *resolve_server_link(NetworkJob *job, GFile *root, GFile *file,
+                                      GCancellable *cancel, GError **error) {
+  g_autoptr(GFileInfo) selected = transfer_info(job, file, 0, cancel, error);
+  if (!selected) {
+    return NULL;
+  }
+  g_autofree char *pending = g_file_get_relative_path(root, file);
+  g_autoptr(GFile) current = g_object_ref(root);
+  if (!pending || !mounted_link(selected)) {
+    goto invalid;
+  }
+  for (unsigned hops = 0; hops <= 40; hops++) {
+    g_auto(GStrv) parts = g_strsplit(pending, "/", -1);
+    gboolean expanded = FALSE;
+    for (guint i = 0; parts[i]; i++) {
+      if (!*parts[i] || !strcmp(parts[i], ".")) {
+        continue;
+      }
+      if (!strcmp(parts[i], "..")) {
+        if (g_file_equal(current, root)) {
+          goto invalid;
+        }
+        GFile *parent = g_file_get_parent(current);
+        if (!parent) {
+          goto invalid;
+        }
+        g_object_unref(current);
+        current = parent;
+        continue;
+      }
+      g_autoptr(GFile) child = g_file_get_child(current, parts[i]);
+      if (!g_file_has_prefix(child, root)) {
+        goto invalid;
+      }
+      g_autoptr(GFileInfo) info = move_info(child, cancel, error);
+      if (!info) {
+        return NULL;
+      }
+      if (!mounted_link(info)) {
+        if (parts[i + 1] && g_file_info_get_file_type(info) != G_FILE_TYPE_DIRECTORY) {
+          goto invalid;
+        }
+        g_set_object(&current, child);
+        continue;
+      }
+      const char *target = g_file_info_get_symlink_target(info);
+      if (!target || !*target || strlen(target) > 8192 ||
+          !g_utf8_validate(target, -1, NULL)) {
+        goto invalid;
+      }
+      if (*target == '/') {
+        g_autofree char *uri = g_file_get_uri(root);
+        g_autoptr(GUri) parsed = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
+        if (!parsed || strcmp(g_uri_get_path(parsed), "/")) {
+          goto invalid;
+        }
+        g_set_object(&current, root);
+      }
+      g_autofree char *rest = g_strjoinv("/", parts + i + 1);
+      g_free(pending);
+      pending = g_strconcat(target, parts[i + 1] ? "/" : "", rest, NULL);
+      if (strlen(pending) > 8192) {
+        goto invalid;
+      }
+      expanded = TRUE;
+      break;
+    }
+    if (expanded) {
+      continue;
+    }
+    g_autofree char *uri = g_file_get_uri(current);
+    if (network_kind(uri) != NETWORK_SERVER) {
+      goto invalid;
+    }
+    g_autoptr(GFileInfo) result =
+        g_file_query_info(current, "standard::display-name," MOVE_INFO,
+                          G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
+    if (!result || !recheck_source(job, file, cancel, error)) {
+      return NULL;
+    }
+    GFileType type = g_file_info_get_file_type(result);
+    if (mounted_link(result) ||
+        (type != G_FILE_TYPE_REGULAR && type != G_FILE_TYPE_DIRECTORY)) {
+      goto invalid;
+    }
+    g_file_info_set_attribute_string(result, G_FILE_ATTRIBUTE_STANDARD_TARGET_URI, uri);
+    return g_steal_pointer(&result);
+  }
+  g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TOO_MANY_LINKS,
+                      "Too many nested symbolic links");
+  return NULL;
+invalid:
+  g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                      "The link does not point to a file or folder inside this mount");
+  return NULL;
+}
+
 static void between_servers(NetworkJob *job, GFile *file, GFile *root,
                             GCancellable *cancel, GError **error) {
   g_autoptr(GFile) parent = g_file_get_parent(file);
@@ -948,6 +1091,21 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
     return;
   }
   g_autoptr(GFile) directory = g_file_new_for_uri(job->name);
+  if (job->op == DESKTOP_REMOTE_LINK) {
+    g_autofree char *path = g_file_get_relative_path(root, file);
+    if (!path ||
+        (!g_file_equal(directory, root) && !g_file_has_prefix(directory, root))) {
+      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                          "Create the link on the same mounted server");
+      return;
+    }
+    g_autoptr(GFile) target = g_file_get_child(directory, job->target_name);
+    g_autofree char *relative = server_link_path(root, directory, path);
+    if (recheck_source(job, file, cancel, error)) {
+      g_file_make_symbolic_link(target, relative, cancel, error);
+    }
+    return;
+  }
   if (g_file_equal(directory, file) || g_file_has_prefix(directory, file)) {
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                         "Select a destination outside the source");
@@ -1161,7 +1319,7 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
   g_autoptr(GFile) root = g_mount_get_root(mount);
   if (job->op == DESKTOP_REMOTE_COPY || job->op == DESKTOP_REMOTE_MOVE ||
       job->op == DESKTOP_REMOTE_DELETE || job->op == DESKTOP_REMOTE_TRASH ||
-      job->op == DESKTOP_REMOTE_CHMOD) {
+      job->op == DESKTOP_REMOTE_CHMOD || job->op == DESKTOP_REMOTE_LINK) {
     between_servers(job, file, root, cancel, error);
     return;
   }
@@ -1235,6 +1393,18 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
     g_autoptr(GMount) mount = g_file_find_enclosing_mount(file, cancel, &error);
     if (!mount) {
       g_task_return_error(task, error);
+      return;
+    }
+    if (job->op == DESKTOP_REMOTE_RESOLVE) {
+      g_autoptr(GFile) root = g_mount_get_root(mount);
+      GFileInfo *resolved = resolve_server_link(job, root, file, cancel, &error);
+      if (!resolved) {
+        g_task_return_error(task, error);
+      } else {
+        GPtrArray *result = g_ptr_array_new_with_free_func(g_object_unref);
+        g_ptr_array_add(result, resolved);
+        g_task_return_pointer(task, result, (GDestroyNotify)g_ptr_array_unref);
+      }
       return;
     }
     if (job->op != DESKTOP_MOUNTED_BROWSE) {
@@ -1376,7 +1546,8 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
          op == DESKTOP_REMOTE_TRASH || op == DESKTOP_REMOTE_MOVE ||
          op == DESKTOP_REMOTE_COPY || op == DESKTOP_MOVE_TO_LOCAL ||
          op == DESKTOP_DOWNLOAD || op == DESKTOP_VERIFY_DOWNLOAD ||
-         op == DESKTOP_VERIFY_REMOTE_COPY || op == DESKTOP_REMOTE_CHMOD)) {
+         op == DESKTOP_VERIFY_REMOTE_COPY || op == DESKTOP_REMOTE_CHMOD ||
+         op == DESKTOP_REMOTE_LINK || op == DESKTOP_REMOTE_RESOLVE)) {
       expected = checked_text(r, location.heap->items[1], 64);
       if (!expected || strlen(expected) != 64 ||
           strspn(expected, "0123456789abcdef") != 64) {
@@ -1440,7 +1611,22 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       }
       option = option.heap->items[0];
     }
-    if (op == DESKTOP_REMOTE_CHMOD) {
+    if ((op == DESKTOP_REMOTE_LINK || op == DESKTOP_REMOTE_RESOLVE) && !job->expected) {
+      free_network_job(job);
+      return status(r, "invalid", "Expected a server revision");
+    }
+    if (op == DESKTOP_REMOTE_LINK) {
+      if (option.type != ZX_ARRAY || option.heap->length != 2 ||
+          !(job->name = checked_text(r, option.heap->items[0], 8192)) ||
+          network_kind(job->name) != NETWORK_SERVER ||
+          !(job->target_name = checked_text(r, option.heap->items[1], 8192)) ||
+          !*job->target_name || strchr(job->target_name, '/') ||
+          !strcmp(job->target_name, ".") || !strcmp(job->target_name, "..")) {
+        free_network_job(job);
+        return status(r, "invalid",
+                      "Select a mounted destination and a single link name");
+      }
+    } else if (op == DESKTOP_REMOTE_CHMOD) {
       if (!job->expected || option.type != ZX_NUMBER ||
           !(option.number >= 0 && option.number <= 0777 &&
             option.number == (int)option.number)) {

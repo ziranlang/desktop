@@ -199,6 +199,12 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("createRemoteFolder"))) {
     return DESKTOP_REMOTE_MKDIR;
   }
+  if (zxv_equal(op, zxv_string("resolveRemote"))) {
+    return DESKTOP_REMOTE_RESOLVE;
+  }
+  if (zxv_equal(op, zxv_string("linkRemote"))) {
+    return DESKTOP_REMOTE_LINK;
+  }
   if (zxv_equal(op, zxv_string("chmodRemote"))) {
     return DESKTOP_REMOTE_CHMOD;
   }
@@ -367,6 +373,15 @@ zx_value desktop_request(zx_value request) {
           return failure("invalid", "Invalid network page size");
         }
       }
+    } else if (op == DESKTOP_REMOTE_LINK) {
+      zx_value name = zxv_get(request, zxv_string("name"));
+      zx_value destination = zxv_get(request, zxv_string("destination"));
+      if (!text(name, 8192) || !text(destination, 8192)) {
+        return failure("invalid", "Expected a link name and destination folder");
+      }
+      option = zxv_array();
+      zxv_set(option, zxv_number(0), destination);
+      zxv_set(option, zxv_number(1), name);
     } else if (op == DESKTOP_REMOTE_CHMOD) {
       option = zxv_get(request, zxv_string("mode"));
       double mode = zxv_is_number(option) ? zxv_as_number(option) : -1;
@@ -399,12 +414,14 @@ zx_value desktop_request(zx_value request) {
         return failure("invalid", "Expected an absolute local path");
       }
     }
+    int require_revision = op == DESKTOP_REMOTE_CHMOD || op == DESKTOP_REMOTE_LINK ||
+                           op == DESKTOP_REMOTE_RESOLVE;
     if (op == DESKTOP_REMOTE_RENAME || op == DESKTOP_REMOTE_DELETE ||
         op == DESKTOP_REMOTE_TRASH || op == DESKTOP_REMOTE_MOVE ||
         op == DESKTOP_REMOTE_COPY || op == DESKTOP_MOVE_TO_LOCAL ||
-        op == DESKTOP_DOWNLOAD || op == DESKTOP_REMOTE_CHMOD) {
+        op == DESKTOP_DOWNLOAD || require_revision) {
       zx_value expected = zxv_get(request, zxv_string("expected"));
-      if (op == DESKTOP_REMOTE_CHMOD || !zxv_equal(expected, zxv_undefined())) {
+      if (require_revision || !zxv_equal(expected, zxv_undefined())) {
         if (!text(expected, 64) || zxv_length(expected) != 64) {
           return failure("invalid", "Invalid server revision");
         }

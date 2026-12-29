@@ -8,7 +8,7 @@
 - Allow direct transfers of new files to, from and between mounted servers.
 - Receive supported server addresses in desktop file manager requests and identify server mounts with local FUSE paths.
 - Set the default desktop application for a known file type from a server document.
-- Show symbolic links on mounted servers and remove links without following them.
+- Open, create and copy symbolic links on mounted servers and remove links without following them.
 - Request desktop startup feedback when launching a graphical action.
 - Pause, resume and report bytes written while copying files and folders to, from or between mounted servers.
 - Preview text and images on mounted servers without saving local copies.

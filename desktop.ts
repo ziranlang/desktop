@@ -98,6 +98,14 @@ export type NetworkRequest =
       replace?: boolean;
     }
   | { op: "deleteRemote" | "trashRemote"; uri: string; expected?: string }
+  | { op: "resolveRemote"; uri: string; expected: string }
+  | {
+      op: "linkRemote";
+      uri: string;
+      expected: string;
+      destination: string;
+      name: string;
+    }
   | { op: "chmodRemote"; uri: string; mode: number; expected: string }
   | { op: "renameRemote"; uri: string; name: string; expected?: string }
   | { op: "openRemote"; uri: string; handler?: string }

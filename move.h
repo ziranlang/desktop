@@ -1,7 +1,8 @@
 /* Cross-filesystem moves publish using the ordinary transfer path first.
  * Never remove an entry whose counterpart is absent or differs. */
 #define MOVE_INFO                                                                      \
-  "standard::type,standard::is-symlink,standard::size,etag::value,id::file,time::"     \
+  "standard::type,standard::is-symlink,standard::symlink-target,standard::size,etag::" \
+  "value,id::file,time::"                                                              \
   "modified,time::modified-usec"
 
 static GFileInfo *move_info(GFile *file, GCancellable *cancel, GError **error) {
@@ -23,8 +24,9 @@ static gboolean move_unchanged(GFile *file, GFileInfo *before, GCancellable *can
     return FALSE;
   }
   const char *keys[] = {
-      "standard::type", "standard::is-symlink", "standard::size",      "etag::value",
-      "id::file",       "time::modified",       "time::modified-usec", NULL};
+      "standard::type", "standard::is-symlink", "standard::symlink-target",
+      "standard::size", "etag::value",          "id::file",
+      "time::modified", "time::modified-usec",  NULL};
   for (int i = 0; keys[i]; i++) {
     g_autofree char *a = g_file_info_get_attribute_as_string(before, keys[i]);
     g_autofree char *b = g_file_info_get_attribute_as_string(after, keys[i]);
@@ -82,6 +84,16 @@ static void verify_transfer(NetworkJob *job, GFile *source, GFile *target,
     return;
   }
   GFileType type = g_file_info_get_file_type(a);
+  if (type == G_FILE_TYPE_SYMBOLIC_LINK && type == g_file_info_get_file_type(b) &&
+      !g_file_equal(source, target) && g_file_info_get_symlink_target(a) &&
+      !g_strcmp0(g_file_info_get_symlink_target(a),
+                 g_file_info_get_symlink_target(b))) {
+    if (move && move_unchanged(target, b, cancel, error) &&
+        move_unchanged(source, a, cancel, error)) {
+      g_file_delete(source, cancel, error);
+    }
+    return;
+  }
   if (type != g_file_info_get_file_type(b) ||
       g_file_info_get_attribute_boolean(a, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
       g_file_info_get_attribute_boolean(b, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
