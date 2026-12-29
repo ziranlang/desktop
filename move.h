@@ -69,6 +69,66 @@ static gboolean move_compare(GFile *source, GFile *target, GCancellable *cancel,
          g_input_stream_close(G_INPUT_STREAM(b), cancel, error);
 }
 
+/* GVfs 1.57.2 never releases the reply to a WebDAV move, and each
+ * mount stops answering once 32 are held. Renames and copies do release theirs,
+ * so moves use those wherever they can. Only moves between folders still need
+ * the native call. It keeps dates and is atomic for folders, so use it for a
+ * few and then copy, check and delete instead. */
+#define WEBDAV_MOVES 12
+static gint webdav_moves;
+
+static gboolean is_webdav(GFile *file) {
+  g_autofree char *scheme = g_file_get_uri_scheme(file);
+  return scheme && g_str_has_prefix(scheme, "dav");
+}
+
+static gboolean webdav_moves_spent(GFile *file) {
+  return is_webdav(file) && g_atomic_int_get(&webdav_moves) >= WEBDAV_MOVES;
+}
+
+/* Remove the source only after checking that neither side is unexpected. */
+static gboolean server_copy_move(GFile *source, GFile *target, GFileCopyFlags flags,
+                                 GCancellable *cancel, GError **error) {
+  g_autoptr(GFileInfo) before = move_info(source, cancel, error);
+  if (!before || !g_file_copy(source, target, flags & ~G_FILE_COPY_NO_FALLBACK_FOR_MOVE,
+                              cancel, NULL, NULL, error)) {
+    return FALSE;
+  }
+  g_autoptr(GFileInfo) copy = move_info(target, cancel, error);
+  if (copy && (g_file_info_get_file_type(copy) != g_file_info_get_file_type(before) ||
+               g_file_info_get_attribute_uint64(copy, "standard::size") !=
+                   g_file_info_get_attribute_uint64(before, "standard::size"))) {
+    changed_move(error);
+  }
+  if (!*error && move_unchanged(source, before, cancel, error) &&
+      g_file_delete(source, cancel, error)) {
+    return TRUE;
+  }
+  g_prefix_error(error, "The item was copied but the original remains. ");
+  return FALSE;
+}
+
+static gboolean server_move(GFile *source, GFile *target, GFileCopyFlags flags,
+                            GCancellable *cancel, GError **error) {
+  if (is_webdav(source) && is_webdav(target)) {
+    g_autoptr(GFile) from = g_file_get_parent(source);
+    g_autoptr(GFile) to = g_file_get_parent(target);
+    if (from && to && g_file_equal(from, to)) {
+      if (flags & G_FILE_COPY_OVERWRITE) {
+        return server_copy_move(source, target, flags, cancel, error);
+      }
+      g_autofree char *name = g_file_get_basename(target);
+      g_autoptr(GFile) renamed = g_file_set_display_name(source, name, cancel, error);
+      return renamed != NULL;
+    }
+    if (webdav_moves_spent(source)) {
+      return server_copy_move(source, target, flags, cancel, error);
+    }
+    g_atomic_int_inc(&webdav_moves);
+  }
+  return g_file_move(source, target, flags, cancel, NULL, NULL, error);
+}
+
 /* Keep local name changes relative to a directory opened without following
  * any parent link. Remote entries stay with their mounted GIO backend. */
 static int move_local_parent(GFile *file) {

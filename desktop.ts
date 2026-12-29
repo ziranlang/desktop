@@ -52,6 +52,8 @@ export type DesktopCapabilities = {
   fileManager: boolean;
   launchers: boolean;
   launcherEditor: boolean;
+  /** Mounted listings can report the server's total and free space. */
+  serverSpace: boolean;
   /** The Catfish file search is installed. */
   catfish: boolean;
   actions: boolean;
@@ -100,7 +102,7 @@ export type NetworkLocation = {
 export type NetworkRequest =
   | { op: "previewText" | "previewImage"; uri: string }
   | { op: "browseNetwork"; uri: string }
-  | { op: "browseMounted"; uri: string; pageSize?: number }
+  | { op: "browseMounted"; uri: string; pageSize?: number; space?: boolean }
   | {
       op: "copyRemote" | "moveRemote";
       uri: string;
@@ -183,6 +185,7 @@ export type NetworkState = {
   pending: boolean;
   locations: NetworkLocation[];
   transferred?: number;
+  space?: { size: number; free: number };
   collision?: { id: number; uri: string; replaceable: boolean };
   skipped?: number;
   text?: string;

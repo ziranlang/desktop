@@ -979,8 +979,8 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     }
     if (desktop->root >= 0) {
       if (desktop->full_root) {
-        flags |=
-            DESKTOP_DEVICES | DESKTOP_NETWORK | DESKTOP_MANAGER | DESKTOP_LAUNCHERS;
+        flags |= DESKTOP_DEVICES | DESKTOP_NETWORK | DESKTOP_MANAGER |
+                 DESKTOP_LAUNCHERS | DESKTOP_SERVER_SPACE;
         char *editor = g_find_program_in_path("exo-desktop-item-edit");
         if (editor) {
           flags |= DESKTOP_EDITOR;

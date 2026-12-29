@@ -143,7 +143,8 @@ typedef struct {
   char *digest;
   GFile *output, *relative_to;
   GPtrArray *changes, *manifest;
-  gboolean checked_mode, can_chmod;
+  gboolean checked_mode, can_chmod, space;
+  guint64 space_size, space_free;
   gboolean paused;
   gboolean interactive;
   guint question;
@@ -698,7 +699,7 @@ static gboolean publish_file(NetworkJob *job, GFile *stage, GFile *target,
     }
     flags |= G_FILE_COPY_OVERWRITE;
   }
-  return g_file_move(stage, target, flags, cancel, NULL, NULL, error);
+  return server_move(stage, target, flags, cancel, error);
 }
 
 /* Direct transfers exclusively create the final name. Replacements must still
@@ -1320,7 +1321,10 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
     job->output = g_object_ref(target);
   }
   const gboolean moving = job->op == DESKTOP_REMOTE_MOVE;
-  if (moving && !(job->merge && job->mergeable)) {
+  /* A folder cannot be copied in one server request. Use the checked transfer. */
+  const gboolean streamed =
+      moving && webdav_moves_spent(file) && server_folder(file, cancel);
+  if (moving && !streamed && !(job->merge && job->mergeable)) {
     if (job->journal && job->replaceable) {
       g_autoptr(GFileInfo) before = move_metadata(target, cancel, error);
       if (!before) {
@@ -1596,7 +1600,7 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
       G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS;
   if (rename) {
     if (recheck_source(job, file, cancel, error)) {
-      g_file_move(file, target, flags, cancel, NULL, NULL, error);
+      server_move(file, target, flags, cancel, error);
     }
     return;
   }
@@ -1789,6 +1793,15 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
       break;
     }
   }
+  if (!error && job->space && !job->cursor) {
+    g_autoptr(GFileInfo) info = g_file_query_filesystem_info(
+        file, "filesystem::size,filesystem::free", cancel, NULL);
+    if (info && g_file_info_has_attribute(info, "filesystem::size") &&
+        g_file_info_has_attribute(info, "filesystem::free")) {
+      job->space_size = g_file_info_get_attribute_uint64(info, "filesystem::size");
+      job->space_free = g_file_info_get_attribute_uint64(info, "filesystem::free");
+    }
+  }
   if (error) {
     g_task_return_error(task, error);
   } else {
@@ -1971,12 +1984,20 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       }
       job->mode = (guint32)option.number;
     } else if (op == DESKTOP_MOUNTED_BROWSE && option.type != ZX_VOID) {
-      if (option.type != ZX_NUMBER || !(option.number >= 1 && option.number <= 16384 &&
-                                        option.number == (int)option.number)) {
-        free_network_job(job);
-        return status(r, "invalid", "Invalid network page size");
+      if (option.type == ZX_ARRAY && option.heap->length == 2 &&
+          option.heap->items[1].type == ZX_BOOLEAN) {
+        job->space = option.heap->items[1].number != 0;
+        option = option.heap->items[0];
       }
-      job->page_size = (guint)option.number;
+      if (option.type != ZX_VOID) {
+        if (option.type != ZX_NUMBER ||
+            !(option.number >= 1 && option.number <= 16384 &&
+              option.number == (int)option.number)) {
+          free_network_job(job);
+          return status(r, "invalid", "Invalid network page size");
+        }
+        job->page_size = (guint)option.number;
+      }
     } else if (op == DESKTOP_REMOTE_OPEN && option.type != ZX_VOID) {
       job->name = checked_text(r, option, 255);
       if (!job->name || strchr(job->name, '/') ||
@@ -2122,6 +2143,7 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       next->op = finished->op;
       next->uri = g_steal_pointer(&finished->uri);
       next->page_size = finished->page_size;
+      next->space = finished->space;
       next->checked_mode = finished->checked_mode;
       next->can_chmod = finished->can_chmod;
       next->cursor = g_steal_pointer(&finished->cursor);
@@ -2148,6 +2170,13 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       return failure;
     }
     publish_changes(desktop, reply, finished);
+    if (finished->space_size && finished->space_size <= 9007199254740991ULL &&
+        finished->space_free <= finished->space_size) {
+      ZxValue space = zx_object(r, NULL, NULL, 0);
+      put(r, space, "size", zx_number((double)finished->space_size));
+      put(r, space, "free", zx_number((double)finished->space_free));
+      put(r, reply, "space", space);
+    }
     if (finished->excerpt) {
       put(r, reply, "text", zx_utf8(r, finished->excerpt));
     }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep WebDAV mounts answering after many moves by avoiding a GVfs request that never releases its connection.
+- Report the total and free space of a mounted server.
 - Stop drives that support it when ejecting, so they power off, disconnect or lock.
 - Run the Xfce volume manager for new devices and inserted discs while an application polls for them.
 - Report disk usage and symbolic link lengths when supplied by a mounted server.

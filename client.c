@@ -38,6 +38,8 @@ static zx_value capabilities(zx_value flags) {
   zxv_set(result, zxv_string("activity"), zxv_boolean((bits & DESKTOP_ACTIVITY) != 0));
   zxv_set(result, zxv_string("launchers"),
           zxv_boolean((bits & DESKTOP_LAUNCHERS) != 0));
+  zxv_set(result, zxv_string("serverSpace"),
+          zxv_boolean((bits & DESKTOP_SERVER_SPACE) != 0));
   zxv_set(result, zxv_string("catfish"), zxv_boolean((bits & DESKTOP_CATFISH) != 0));
   zxv_set(result, zxv_string("launcherEditor"),
           zxv_boolean((bits & DESKTOP_EDITOR) != 0));
@@ -397,6 +399,16 @@ zx_value desktop_request(zx_value request) {
         if (!(count >= 1 && count <= 16384 && count == (int)count)) {
           return failure("invalid", "Invalid network page size");
         }
+      }
+      zx_value space = zxv_get(request, zxv_string("space"));
+      if (!zxv_equal(space, zxv_undefined()) && !is_boolean(space)) {
+        return failure("invalid", "Expected a free space flag");
+      }
+      if (zxv_equal(space, zxv_boolean(1))) {
+        zx_value pair = zxv_array();
+        zxv_set(pair, zxv_number(0), option);
+        zxv_set(pair, zxv_number(1), space);
+        option = pair;
       }
     } else if (op == DESKTOP_REMOVE_DOWNLOAD) {
       option = zxv_get(request, zxv_string("source"));
@@ -830,6 +842,12 @@ zx_value desktop_request(zx_value request) {
          !is_boolean(zxv_get(collision, zxv_string("replaceable"))) ||
          !zxv_equal(zxv_get(reply, zxv_string("pending")), zxv_boolean(1)))) {
       return failure("protocol", "Invalid nested conflict");
+    }
+    zx_value space = zxv_get(reply, zxv_string("space"));
+    if (!zxv_equal(space, zxv_undefined()) &&
+        (!object(space) || !zxv_is_number(zxv_get(space, zxv_string("size"))) ||
+         !zxv_is_number(zxv_get(space, zxv_string("free"))))) {
+      return failure("protocol", "Invalid server space");
     }
     zx_value skipped = zxv_get(reply, zxv_string("skipped"));
     if (!zxv_equal(skipped, zxv_undefined()) &&

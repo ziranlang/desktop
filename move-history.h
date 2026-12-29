@@ -358,9 +358,9 @@ static gboolean set_move_mode(GFile *file, int mode, GCancellable *cancel,
 static gboolean publish_move_copy(GFile *stage, GFile *file, GCancellable *cancel,
                                   GError **error) {
   if (!g_file_is_native(file)) {
-    return g_file_move(stage, file,
+    return server_move(stage, file,
                        G_FILE_COPY_NO_FALLBACK_FOR_MOVE | G_FILE_COPY_NOFOLLOW_SYMLINKS,
-                       cancel, NULL, NULL, error);
+                       cancel, error);
   }
   g_autofree char *from = g_file_get_basename(stage);
   g_autofree char *to = g_file_get_basename(file);

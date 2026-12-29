@@ -194,6 +194,8 @@ that directory open and stages the complete file before publication. Use `upload
 
 `browseMounted` supplies a `revision` per item. Send it as `expected` when renaming, deleting, trashing, copying, moving or downloading a selection. The Linux worker uses the existing GIO 2.84.4 no-follow metadata queries and GLib checksums (LGPL-2.1-or-later) to recheck the source URI, type, link target, size and available file ID, modification time and ETag before acting. This checks the selected item only. Changes after that check or changes invisible to the backend’s metadata can still go undetected.
 
+Set `space: true` with `browseMounted` to receive `space` with the server's total `size` and `free` bytes on the last page, when the server reports them. Check the `serverSpace` capability first.
+
 Mounted listings expose `size` for files and symbolic links and `allocatedSize` for disk usage when GIO reports them. The existing no-follow query requests `standard::allocated-size` alongside `standard::size`. Missing values are omitted. Zero is a valid byte count.
 
 Mounted items may include Unix `mode` (the low 12 bits), `uid` and `gid`. The Linux worker reuses GIO 2.84.4 (LGPL-2.1-or-later) to check writable attributes. Items with `canChmod` accept `chmodRemote` with `uri`, `expected` revision and `mode` from 0 through 0o777. The worker rejects links and mount roots, keeps the existing special bits, and reads the result back. For a folder, supply `fileMode` to apply that mode to enclosed regular files and `mode` to every directory. Hidden entries are included. Links are skipped. The worker plans at most 16,384 items to a depth of 128 folders, then changes children before parents. The optional `changes` array includes each verified change in execution order with `uri`, resulting `revision` and `previousMode`, including completed changes before a worker error. Reverse the list and submit individual `chmodRemote` requests without `fileMode` to restore permissions.
@@ -218,7 +220,9 @@ sh ziran/ziran/modules/desktop/tests/sftp.sh sh -ec '
 ```
 
 Run `tests/webdav.py` with system Python, libphodav 3, PyGObject and GVfs,
-passing the Ziran runner, `run` and `tests/webdav.ts` from the Projects root. Run `tests/webdav-moves.ts` separately with the same fixture for move history, conflicts, cancellation and replacement tests. On the tested GVfs WebDAV backend a separate GIO loop stalled on its 33rd consecutive native move.
+passing the Ziran runner, `run` and `tests/webdav.ts` from the Projects root. Run `tests/webdav-moves.ts` separately with the same fixture for move history, conflicts, cancellation and replacement tests. `tests/webdav-many-moves.ts` makes more moves than a mount can hold replies for.
+
+GVfs 1.57.2 never releases its reply to a WebDAV move, and the mount stops answering at the 33rd. The provider renames within a folder, and replaces files with a server copy and a removal, because GVfs does release those replies. Moves between folders use the native request 12 times per process. After that, files use a server copy and folders use the checked streaming transfer, and the source is removed only when unchanged. A server may give such copies a new modification time. Native moves made by other applications count towards the same limit in GVfs and cannot be seen here.
 
 Pass `paused: true` with `pollNetwork` to suspend a streaming transfer at its next file or buffer boundary. Use `paused: false` to resume. A plain poll leaves the state unchanged. Cancellation wakes suspended workers. Verification, native server moves and final publication can finish once copying ends.
 
