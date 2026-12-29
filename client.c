@@ -401,6 +401,12 @@ zx_value desktop_request(zx_value request) {
       }
     }
   } else if (op >= DESKTOP_NETWORK_BROWSE) {
+    if (op == DESKTOP_NETWORK_POLL) {
+      option = zxv_get(request, zxv_string("paused"));
+      if (!zxv_equal(option, zxv_undefined()) && !is_boolean(option)) {
+        return failure("invalid", "Expected a pause flag");
+      }
+    }
     if (!zxv_equal(path, zxv_undefined()) || link != (op == DESKTOP_NETWORK_BROWSE) ||
         (link && !text(uri, 8192))) {
       return failure("invalid", "Expected a network browse request");

@@ -103,7 +103,8 @@ export type NetworkRequest =
       uri: string;
       name: string;
     }
-  | { op: "pollNetwork" | "cancelNetwork" };
+  | { op: "pollNetwork"; paused?: boolean }
+  | { op: "cancelNetwork" };
 export type NetworkState = {
   ok: true;
   pending: boolean;

@@ -1,7 +1,43 @@
 /* Exercise the worker's GIO and descriptor paths without a UI runtime. */
 #include "../linux.c"
 
+static gpointer paused_worker(gpointer data) {
+  GTask *task = data;
+  g_autoptr(GError) error = NULL;
+  NetworkJob *job = g_task_get_task_data(task);
+  if (transfer_ready_for_io(job, g_task_get_cancellable(task), &error)) {
+    record_bytes(job, 1);
+  } else {
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  }
+  g_object_unref(task);
+  return NULL;
+}
+
+static void test_pause(gboolean stop) {
+  Desktop desktop = {0};
+  NetworkJob job = {0};
+  g_autoptr(GCancellable) cancel = g_cancellable_new();
+  desktop.network = g_task_new(NULL, cancel, NULL, NULL);
+  g_task_set_task_data(desktop.network, &job, NULL);
+  pause_transfer(&job, TRUE);
+  GThread *worker =
+      g_thread_new("paused", paused_worker, g_object_ref(desktop.network));
+  g_usleep(20000);
+  g_assert_cmpuint(transferred_bytes(&job), ==, 0);
+  if (stop) {
+    cancel_network(&desktop);
+  } else {
+    pause_transfer(&job, FALSE);
+  }
+  g_thread_join(worker);
+  g_assert_cmpuint(transferred_bytes(&job), ==, stop ? 0 : 1);
+  g_clear_object(&desktop.network);
+}
+
 int main(void) {
+  test_pause(FALSE);
+  test_pause(TRUE);
   g_autoptr(GCancellable) cancel = g_cancellable_new();
   g_autoptr(GFile) root = g_file_new_for_uri(g_getenv("ZX_DAV"));
   g_autoptr(GError) error = NULL;

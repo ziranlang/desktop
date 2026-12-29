@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Report bytes written while copying files and folders to, from or between mounted servers.
+- Pause, resume and report bytes written while copying files and folders to, from or between mounted servers.
 - Preview text and images on mounted servers without saving local copies.
 - Report mounted transfer conflicts before copying and accept a different destination name.
 - Report per-item Trash support and move mounted items to Trash only when the server permits it.

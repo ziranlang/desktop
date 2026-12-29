@@ -87,7 +87,30 @@ const alternate = run({ op: "openRemote", uri: source, handler: "alternate.deskt
 if (!alternate.ok) {
   throw alternate.message;
 }
-const copy = run({ verify: true, op: "download", uri: source, directory });
+let copy = desktopNetwork({ verify: true, op: "download", uri: source, directory });
+// A small transfer may finish before the pause request reaches the worker.
+if (copy.ok && copy.pending) {
+  copy = desktopNetwork({ op: "pollNetwork", paused: true });
+}
+if (copy.ok && copy.pending) {
+  sleep(100);
+  copy = desktopNetwork({ op: "pollNetwork" });
+  if (copy.ok && copy.pending) {
+    const written = copy.transferred;
+    sleep(100);
+    copy = desktopNetwork({ op: "pollNetwork" });
+    if (copy.ok && copy.pending && copy.transferred !== written) {
+      throw "Paused download advanced";
+    }
+  }
+}
+if (copy.ok && copy.pending) {
+  copy = desktopNetwork({ op: "pollNetwork", paused: false });
+}
+while (copy.ok && copy.pending) {
+  sleep(10);
+  copy = desktopNetwork({ op: "pollNetwork" });
+}
 if (!copy.ok) {
   throw copy.message;
 }

@@ -188,6 +188,8 @@ existing entry. Use `upload` with a destination folder `uri` and absolute local 
 Run `tests/webdav.py` with system Python, libphodav 3, PyGObject and GVfs,
 passing the Ziran runner, `run` and `tests/webdav.ts` from the Projects root.
 
+Pass `paused: true` with `pollNetwork` to suspend a streaming transfer at its next file or buffer boundary. Use `paused: false` to resume. A plain poll leaves the state unchanged. Cancellation wakes suspended workers. Verification, native server moves and final publication can finish once copying ends.
+
 During uploads, downloads and server copies, `transferred` reports bytes written so far across the entire item, including nested files. It excludes verification reads and is absent until the first write. Completion still requires a successful final poll.
 
 Pass an optional single-component `name` on a copy or move to choose the destination name. A top-level collision detected before transfer returns `exists`. The provider never overwrites the existing item.

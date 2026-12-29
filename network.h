@@ -103,6 +103,7 @@ typedef struct {
   char *name;
   char *local;
   char *target_name;
+  gboolean paused;
   guint64 transferred;
   gboolean conflict;
   char *excerpt;
@@ -116,18 +117,38 @@ typedef struct {
 
 /* The worker owns the streams. Pollers read only the count, without holding
  * a lock over any I/O. A recursive transfer shares its top-level counter. */
-G_LOCK_DEFINE_STATIC(network_progress);
+static GMutex network_progress;
+static GCond transfer_ready;
+
+static void pause_transfer(NetworkJob *job, gboolean paused) {
+  g_mutex_lock(&network_progress);
+  job->paused = paused;
+  if (!paused) {
+    g_cond_broadcast(&transfer_ready);
+  }
+  g_mutex_unlock(&network_progress);
+}
+
+static gboolean transfer_ready_for_io(NetworkJob *job, GCancellable *cancel,
+                                      GError **error) {
+  g_mutex_lock(&network_progress);
+  while (job->paused && !g_cancellable_is_cancelled(cancel)) {
+    g_cond_wait(&transfer_ready, &network_progress);
+  }
+  g_mutex_unlock(&network_progress);
+  return !g_cancellable_set_error_if_cancelled(cancel, error);
+}
 
 static void record_bytes(NetworkJob *job, gsize count) {
-  G_LOCK(network_progress);
+  g_mutex_lock(&network_progress);
   job->transferred += count;
-  G_UNLOCK(network_progress);
+  g_mutex_unlock(&network_progress);
 }
 
 static guint64 transferred_bytes(NetworkJob *job) {
-  G_LOCK(network_progress);
+  g_mutex_lock(&network_progress);
   guint64 bytes = job->transferred;
-  G_UNLOCK(network_progress);
+  g_mutex_unlock(&network_progress);
   return bytes;
 }
 
@@ -151,6 +172,9 @@ static void free_network_job(gpointer data) {
 static void download_item(NetworkJob *job, GFile *file, int folder, unsigned depth,
                           const char *target_name, GCancellable *cancel,
                           GError **error) {
+  if (!transfer_ready_for_io(job, cancel, error)) {
+    return;
+  }
   g_autofree char *name =
       target_name ? g_strdup(target_name) : g_file_get_basename(file);
   if (!name || !*name || strchr(name, '/') || !strcmp(name, ".") ||
@@ -231,7 +255,7 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
   }
   int issue = 0;
   g_autofree char *buffer = g_malloc(65536);
-  while (!issue) {
+  while (!issue && transfer_ready_for_io(job, cancel, error)) {
     gssize count =
         g_input_stream_read(G_INPUT_STREAM(in), buffer, 65536, cancel, error);
     if (count <= 0) {
@@ -277,6 +301,9 @@ static void download_item(NetworkJob *job, GFile *file, int folder, unsigned dep
  * children intact and never merges into a pre-existing directory. */
 static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target,
                         unsigned depth, GCancellable *cancel, GError **error) {
+  if (!transfer_ready_for_io(job, cancel, error)) {
+    return;
+  }
   struct stat st;
   if (fstat(fd, &st)) {
     int issue = errno;
@@ -355,7 +382,7 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
     return;
   }
   g_autofree char *buffer = g_malloc(65536);
-  while (!g_cancellable_set_error_if_cancelled(cancel, error)) {
+  while (transfer_ready_for_io(job, cancel, error)) {
     ssize_t count = read(fd, buffer, 65536);
     if (count == 0) {
       break;
@@ -385,6 +412,9 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
  * directory children, and never follow a link while recursing. */
 static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned depth,
                         GCancellable *cancel, GError **error) {
+  if (!transfer_ready_for_io(job, cancel, error)) {
+    return;
+  }
   g_autoptr(GFileInfo) info =
       g_file_query_info(source, "standard::type,standard::size,standard::is-symlink",
                         G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
@@ -445,7 +475,7 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
       return;
     }
     g_autofree char *buffer = g_malloc(65536);
-    while (!g_cancellable_set_error_if_cancelled(cancel, error)) {
+    while (transfer_ready_for_io(job, cancel, error)) {
       gssize count =
           g_input_stream_read(G_INPUT_STREAM(input), buffer, 65536, cancel, error);
       if (count <= 0 || !g_output_stream_write_all(G_OUTPUT_STREAM(out), buffer, count,
@@ -884,6 +914,7 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
 static void cancel_network(Desktop *desktop) {
   if (desktop->network) {
     g_cancellable_cancel(g_task_get_cancellable(desktop->network));
+    pause_transfer(g_task_get_task_data(desktop->network), FALSE);
     g_clear_object(&desktop->network);
   }
 }
@@ -992,6 +1023,16 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     cancel_network(desktop);
     return status(r, "cancelled", "Network search cancelled");
   } else {
+    if (option.type != ZX_VOID) {
+      NetworkJob *job = g_task_get_task_data(desktop->network);
+      if (option.type != ZX_BOOLEAN ||
+          (job->op != DESKTOP_DOWNLOAD && job->op != DESKTOP_UPLOAD &&
+           job->op != DESKTOP_REMOTE_COPY && job->op != DESKTOP_MOVE_TO_LOCAL &&
+           job->op != DESKTOP_MOVE_TO_SERVER)) {
+        return status(r, "invalid", "Select a streaming transfer to pause or resume");
+      }
+      pause_transfer(job, option.number != 0);
+    }
     for (int i = 0; i < 16 && g_main_context_pending(NULL); i++) {
       g_main_context_iteration(NULL, FALSE);
     }
