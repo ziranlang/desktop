@@ -325,7 +325,15 @@ zx_value desktop_request(zx_value request) {
     if (!zxv_equal(path, zxv_undefined()) || !text(uri, 8192)) {
       return failure("invalid", "Expected a mounted address");
     }
-    if (op == DESKTOP_REMOTE_MKDIR || op == DESKTOP_REMOTE_RENAME) {
+    if (op == DESKTOP_MOUNTED_BROWSE) {
+      option = zxv_get(request, zxv_string("pageSize"));
+      if (!zxv_equal(option, zxv_undefined())) {
+        double count = zxv_is_number(option) ? zxv_as_number(option) : 0;
+        if (!(count >= 1 && count <= 16384 && count == (int)count)) {
+          return failure("invalid", "Invalid network page size");
+        }
+      }
+    } else if (op == DESKTOP_REMOTE_MKDIR || op == DESKTOP_REMOTE_RENAME) {
       option = zxv_get(request, zxv_string("name"));
       if (!text(option, 8192)) {
         return failure("invalid", "Expected a name");

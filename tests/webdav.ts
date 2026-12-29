@@ -58,6 +58,19 @@ if (!put.ok) throw put.message;
 if (run({ op: "upload", uri: root, source: local }).ok) throw "Upload replaced file";
 const check = run({ op: "browseMounted", uri: root });
 if (!check.ok || check.locations.length !== 3) throw JSON.stringify(check);
+if (run({ op: "browseMounted", uri: root, pageSize: 0 }).ok) throw "Invalid page size";
+let page = desktopNetwork({ op: "browseMounted", uri: root, pageSize: 1 });
+const seen: string[] = [];
+while (page.ok) {
+  if (page.locations.length > 1) throw "Page overflow";
+  for (const item of page.locations) seen.push(item.uri);
+  if (!page.pending) break;
+  sleep(10);
+  page = desktopNetwork({ op: "pollNetwork" });
+}
+if (!page.ok || seen.length !== 3) throw JSON.stringify(page);
+for (const item of check.locations)
+  if (!seen.includes(item.uri)) throw "Missing page entry";
 for (const entry of check.locations) {
   if (!entry.file) continue;
   if (run({ op: "renameRemote", uri: entry.uri, name: "Documents" }).ok)

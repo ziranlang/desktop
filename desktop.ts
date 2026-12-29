@@ -67,7 +67,8 @@ export type NetworkLocation = {
   changed?: number;
 };
 export type NetworkRequest =
-  | { op: "browseNetwork" | "browseMounted"; uri: string }
+  | { op: "browseNetwork"; uri: string }
+  | { op: "browseMounted"; uri: string; pageSize?: number }
   | { op: "copyRemote" | "moveRemote"; uri: string; destination: string }
   | { op: "deleteRemote" | "openRemote"; uri: string }
   | { op: "download" | "moveToLocal"; uri: string; directory: string }

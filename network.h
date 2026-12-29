@@ -102,6 +102,8 @@ typedef struct {
   DesktopCommand op;
   char *name;
   char *local;
+  guint page_size;
+  GFileEnumerator *cursor;
   int fd;
 } NetworkJob;
 
@@ -110,6 +112,7 @@ static void free_network_job(gpointer data) {
   if (job->fd >= 0) {
     close(job->fd);
   }
+  g_clear_object(&job->cursor);
   g_free(job->local);
   g_free(job->name);
   free(job->uri);
@@ -579,7 +582,7 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
   g_autoptr(GFile) file = g_file_new_for_uri(uri);
   GError *error = NULL;
   gboolean remote = network_kind(uri) == NETWORK_SERVER;
-  if (remote) {
+  if (remote && !job->cursor) {
     g_autoptr(GMount) mount = g_file_find_enclosing_mount(file, cancel, &error);
     if (!mount) {
       g_task_return_error(task, error);
@@ -599,8 +602,11 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
   const char *attributes = "standard::name,standard::display-name,standard::target-uri,"
                            "standard::type,standard::size,standard::is-symlink,time::"
                            "modified,time::created,time::access,time::changed";
-  g_autoptr(GFileEnumerator) children = g_file_enumerate_children(
-      file, attributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, &error);
+  g_autoptr(GFileEnumerator) children = g_steal_pointer(&job->cursor);
+  if (!children) {
+    children = g_file_enumerate_children(
+        file, attributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, &error);
+  }
   if (!remote && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_MOUNTED)) {
     g_clear_error(&error);
     if (mount_browser(file, cancel, &error)) {
@@ -655,6 +661,10 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
           break;
         }
         g_ptr_array_add(items, g_object_ref(info));
+        if (job->page_size && items->len == job->page_size) {
+          job->cursor = g_steal_pointer(&children);
+          break;
+        }
         continue;
       }
       const char *target =
@@ -713,7 +723,14 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
     job->uri = uri;
     job->fd = -1;
     job->op = op;
-    if (op == DESKTOP_REMOTE_MKDIR || op == DESKTOP_REMOTE_RENAME) {
+    if (op == DESKTOP_MOUNTED_BROWSE && option.type != ZX_VOID) {
+      if (option.type != ZX_NUMBER || !(option.number >= 1 && option.number <= 16384 &&
+                                        option.number == (int)option.number)) {
+        free_network_job(job);
+        return status(r, "invalid", "Invalid network page size");
+      }
+      job->page_size = (guint)option.number;
+    } else if (op == DESKTOP_REMOTE_MKDIR || op == DESKTOP_REMOTE_RENAME) {
       job->name = checked_text(r, option, 8192);
       if (!job->name || !*job->name || strchr(job->name, '/') ||
           !strcmp(job->name, ".") || !strcmp(job->name, "..")) {
@@ -776,7 +793,21 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
   if (done) {
     GError *error = NULL;
     g_autoptr(GPtrArray) items = g_task_propagate_pointer(desktop->network, &error);
-    g_clear_object(&desktop->network);
+    // Only one page can be queued ahead. Keep the enumerator on worker threads.
+    g_autoptr(GTask) previous = g_steal_pointer(&desktop->network);
+    NetworkJob *finished = g_task_get_task_data(previous);
+    if (items && finished->cursor) {
+      NetworkJob *next = g_new0(NetworkJob, 1);
+      next->fd = -1;
+      next->op = finished->op;
+      next->uri = g_steal_pointer(&finished->uri);
+      next->page_size = finished->page_size;
+      next->cursor = g_steal_pointer(&finished->cursor);
+      desktop->network = g_task_new(NULL, g_task_get_cancellable(previous), NULL, NULL);
+      g_task_set_task_data(desktop->network, next, free_network_job);
+      g_task_run_in_thread(desktop->network, browse_worker);
+      put(r, reply, "pending", zx_boolean(TRUE));
+    }
     if (!items) {
       return gio_error(r, error);
     }
