@@ -39,8 +39,10 @@ if (
   file.mode !== 0o640 ||
   file.uid === undefined ||
   file.gid === undefined ||
+  file.allocatedSize !== undefined ||
   !link?.revision ||
   !link.link ||
+  link.size !== 12 ||
   link.canChmod
 ) {
   throw JSON.stringify(listing);

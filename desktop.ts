@@ -75,6 +75,7 @@ export type NetworkLocation = {
   gid?: number;
   revision?: string;
   size?: number;
+  allocatedSize?: number;
   modified?: number;
   created?: number;
   accessed?: number;

@@ -702,9 +702,19 @@ zx_value desktop_request(zx_value request) {
           !text(zxv_get(item, zxv_string("uri")), 8192) ||
           !is_boolean(zxv_get(item, zxv_string("browse"))) ||
           (!zxv_equal(zxv_get(item, zxv_string("file")), zxv_undefined()) &&
-           (!is_boolean(zxv_get(item, zxv_string("file"))) ||
-            !zxv_is_number(zxv_get(item, zxv_string("size")))))) {
+           !is_boolean(zxv_get(item, zxv_string("file"))))) {
         return failure("protocol", "Invalid network location");
+      }
+      const char *sizes[] = {"size", "allocatedSize"};
+      for (int j = 0; j < 2; j++) {
+        zx_value value = zxv_get(item, zxv_string(sizes[j]));
+        if (!zxv_equal(value, zxv_undefined())) {
+          double bytes = zxv_is_number(value) ? zxv_as_number(value) : -1;
+          if (!(bytes >= 0 && bytes <= 9007199254740991.0 &&
+                bytes == (long long)bytes)) {
+            return failure("protocol", "Invalid server file size");
+          }
+        }
       }
       zx_value link = zxv_get(item, zxv_string("link"));
       zx_value target = zxv_get(item, zxv_string("linkTarget"));

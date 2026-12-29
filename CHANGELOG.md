@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report disk usage and symbolic link lengths when supplied by a mounted server.
 - Check selected server items for changes before renames, removal and transfers.
 - Read Unix ownership and change permissions on supported mounted servers.
 - Allow direct transfers of new files to, from and between mounted servers.

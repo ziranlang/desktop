@@ -62,6 +62,7 @@ if (
   nested.locations.length !== 1 ||
   !nested.locations[0].file ||
   nested.locations[0].size !== 11 ||
+  nested.locations[0].allocatedSize !== undefined ||
   (nested.locations[0].modified !== undefined && !(nested.locations[0].modified > 0))
 ) {
   throw JSON.stringify(nested);

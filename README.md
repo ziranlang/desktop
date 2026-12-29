@@ -191,6 +191,8 @@ that directory open and stages the complete file before publication. Use `upload
 
 `browseMounted` supplies a `revision` per item. Send it as `expected` when renaming, deleting, trashing, copying, moving or downloading a selection. The Linux worker uses the existing GIO 2.84.4 no-follow metadata queries and GLib checksums (LGPL-2.1-or-later) to recheck the source URI, type, link target, size and available file ID, modification time and ETag before acting. This checks the selected item only. Changes after that check or changes invisible to the backend’s metadata can still go undetected.
 
+Mounted listings expose `size` for files and symbolic links and `allocatedSize` for disk usage when GIO reports them. The existing no-follow query requests `standard::allocated-size` alongside `standard::size`. Missing values are omitted. Zero is a valid byte count.
+
 Mounted items may include Unix `mode` (the low 12 bits), `uid` and `gid`. The Linux worker reuses GIO 2.84.4 (LGPL-2.1-or-later) to check writable attributes. Items with `canChmod` accept `chmodRemote` with `uri`, `expected` revision and `mode` from 0 through 0o777. The worker rejects links and mount roots, keeps the existing special bits, and reads the result back. It never applies changes recursively.
 
 From the Projects root, run the SFTP test with OpenSSH, GVfs, iproute2, util-linux, a private D-Bus session and unprivileged network namespaces available. The fixture creates temporary identities and a loopback-only SFTP server.

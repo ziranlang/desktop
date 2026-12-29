@@ -1250,7 +1250,8 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
   }
   const char *attributes =
       "standard::name,standard::display-name,standard::target-uri," REVISION_INFO
-      ",time::created,time::access,time::changed,access::can-trash";
+      ",standard::allocated-size,time::created,time::access,time::changed,access::can-"
+      "trash";
   g_autoptr(GFileEnumerator) children = g_steal_pointer(&job->cursor);
   if (!children) {
     children = g_file_enumerate_children(
@@ -1644,11 +1645,23 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
         }
       } else if (type == G_FILE_TYPE_REGULAR) {
         put(r, item, "file", zx_boolean(TRUE));
-        put(r, item, "size",
-            zx_number((double)g_file_info_get_attribute_uint64(
-                info, G_FILE_ATTRIBUTE_STANDARD_SIZE)));
+      }
+      if ((link || type == G_FILE_TYPE_REGULAR) &&
+          g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_STANDARD_SIZE)) {
+        guint64 bytes =
+            g_file_info_get_attribute_uint64(info, G_FILE_ATTRIBUTE_STANDARD_SIZE);
+        if (bytes <= 9007199254740991ULL) {
+          put(r, item, "size", zx_number((double)bytes));
+        }
       }
       if (finished->op == DESKTOP_MOUNTED_BROWSE) {
+        if (g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_STANDARD_ALLOCATED_SIZE)) {
+          guint64 bytes = g_file_info_get_attribute_uint64(
+              info, G_FILE_ATTRIBUTE_STANDARD_ALLOCATED_SIZE);
+          if (bytes <= 9007199254740991ULL) {
+            put(r, item, "allocatedSize", zx_number((double)bytes));
+          }
+        }
         if (g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_UNIX_MODE)) {
           guint32 mode =
               g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_UNIX_MODE);
