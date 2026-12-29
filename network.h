@@ -104,7 +104,11 @@ typedef struct {
   char *local;
   char *target_name;
   char *expected;
-  guint32 mode;
+  guint32 mode, file_mode;
+  gboolean recursive;
+  char *digest;
+  GFile *output;
+  GPtrArray *changes, *manifest;
   gboolean checked_mode, can_chmod;
   gboolean paused;
   gboolean interactive;
@@ -170,6 +174,10 @@ static void free_network_job(gpointer data) {
   if (job->fd >= 0) {
     close(job->fd);
   }
+  g_clear_object(&job->output);
+  g_clear_pointer(&job->changes, g_ptr_array_unref);
+  g_clear_pointer(&job->manifest, g_ptr_array_unref);
+  g_free(job->digest);
   g_clear_object(&job->cursor);
   g_clear_object(&job->preview);
   g_free(job->collision);
@@ -635,6 +643,9 @@ static void finish_output(NetworkJob *job, GFileOutputStream *out, GFile *stage,
   }
 }
 
+static gboolean supports_permissions(GFile *file, GCancellable *cancel);
+#include "network-history.h"
+
 /* Existing directories require explicit consent. Never reuse a link or
  * overwrite a file, including when a child changes type mid-transfer. */
 static gboolean prepare_folder(NetworkJob *job, GFile *target, GCancellable *cancel,
@@ -642,7 +653,11 @@ static gboolean prepare_folder(NetworkJob *job, GFile *target, GCancellable *can
   if (job->merge && server_folder(target, cancel)) {
     return TRUE;
   }
-  return g_file_make_directory(target, cancel, error);
+  if (!g_file_make_directory(target, cancel, error)) {
+    return FALSE;
+  }
+  record_output(job, target, "folder", "");
+  return TRUE;
 }
 
 static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target,
@@ -738,6 +753,7 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
   if (!out) {
     return;
   }
+  g_autoptr(GChecksum) sum = job->manifest ? g_checksum_new(G_CHECKSUM_SHA256) : NULL;
   g_autofree char *buffer = g_malloc(65536);
   while (transfer_ready_for_io(job, cancel, error)) {
     ssize_t count = read(fd, buffer, 65536);
@@ -757,9 +773,15 @@ static void upload_item(NetworkJob *job, int fd, GFile *directory, GFile *target
                                    error)) {
       break;
     }
+    if (sum) {
+      g_checksum_update(sum, (const guchar *)buffer, count);
+    }
     record_bytes(job, count);
   }
   finish_output(job, out, stage, target, depth, replacement, cancel, error);
+  if (!*error && sum) {
+    record_output(job, target, "file", g_checksum_get_string(sum));
+  }
 }
 
 /* A NULL destination means explicit permanent removal. Walk only actual
@@ -777,6 +799,11 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
       g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_STANDARD_TYPE);
   if (mounted_link(info)) {
     if (target) {
+      if (g_file_is_native(source) || g_file_is_native(target)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                            "Copy symbolic links within the same mounted server");
+        return;
+      }
       const char *text = g_file_info_get_symlink_target(info);
       g_autoptr(GMount) mount = g_file_find_enclosing_mount(source, cancel, error);
       if (!mount) {
@@ -788,7 +815,9 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
                             "Copy symbolic links within the same mounted server");
         return;
       }
-      g_file_make_symbolic_link(target, text, cancel, error);
+      if (g_file_make_symbolic_link(target, text, cancel, error)) {
+        record_output(job, target, "link", text);
+      }
     } else {
       g_file_delete(source, cancel, error);
     }
@@ -857,6 +886,7 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
     if (!out) {
       return;
     }
+    g_autoptr(GChecksum) sum = job->manifest ? g_checksum_new(G_CHECKSUM_SHA256) : NULL;
     g_autofree char *buffer = g_malloc(65536);
     while (transfer_ready_for_io(job, cancel, error)) {
       gssize count =
@@ -865,10 +895,16 @@ static void remote_tree(NetworkJob *job, GFile *source, GFile *target, unsigned 
                                                    NULL, cancel, error)) {
         break;
       }
+      if (sum) {
+        g_checksum_update(sum, (const guchar *)buffer, count);
+      }
       record_bytes(job, count);
     }
     g_input_stream_close(G_INPUT_STREAM(input), cancel, *error ? NULL : error);
     finish_output(job, out, stage, target, depth, replacement, cancel, error);
+    if (!*error && sum) {
+      record_output(job, target, "file", g_checksum_get_string(sum));
+    }
   }
   if (!target) {
     g_file_delete(source, cancel, error);
@@ -883,50 +919,6 @@ static gboolean supports_permissions(GFile *file, GCancellable *cancel) {
           ? g_file_attribute_info_list_lookup(attributes, G_FILE_ATTRIBUTE_UNIX_MODE)
           : NULL;
   return mode && mode->type == G_FILE_ATTRIBUTE_TYPE_UINT32;
-}
-
-static void change_permissions(NetworkJob *job, GFile *file, GCancellable *cancel,
-                               GError **error) {
-  if (!supports_permissions(file, cancel)) {
-    if (!g_cancellable_set_error_if_cancelled(cancel, error)) {
-      g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                          "This server cannot change permissions");
-    }
-    return;
-  }
-  g_autoptr(GFileInfo) info = transfer_info(job, file, 0, cancel, error);
-  if (!info) {
-    return;
-  }
-  GFileType type = g_file_info_get_file_type(info);
-  if (mounted_link(info) ||
-      (type != G_FILE_TYPE_DIRECTORY && type != G_FILE_TYPE_REGULAR) ||
-      !g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_UNIX_MODE)) {
-    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                        "Select a server file or folder with Unix permissions");
-    return;
-  }
-  guint32 previous = g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_UNIX_MODE);
-  guint32 requested = (previous & 07000) | job->mode;
-  if ((previous & 07777) == requested) {
-    return;
-  }
-  if (!g_file_set_attribute_uint32(file, G_FILE_ATTRIBUTE_UNIX_MODE, requested,
-                                   G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel,
-                                   error)) {
-    return;
-  }
-  g_autoptr(GFileInfo) result =
-      g_file_query_info(file, "standard::type,standard::is-symlink,unix::mode",
-                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, error);
-  if (result && (mounted_link(result) || g_file_info_get_file_type(result) != type ||
-                 !g_file_info_has_attribute(result, G_FILE_ATTRIBUTE_UNIX_MODE) ||
-                 (g_file_info_get_attribute_uint32(result, G_FILE_ATTRIBUTE_UNIX_MODE) &
-                  07777) != requested)) {
-    g_set_error_literal(
-        error, G_IO_ERROR, G_IO_ERROR_FAILED,
-        "Could not verify the new permissions. Refresh the folder to check them.");
-  }
 }
 
 /* Keep the payload in the server's filename space. Never put a URI, a local
@@ -1066,8 +1058,11 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
                         "Select an item below the mount root");
     return;
   }
-  if (job->op == DESKTOP_REMOTE_CHMOD) {
-    change_permissions(job, file, cancel, error);
+  if (job->op == DESKTOP_REMOTE_CHMOD || job->op == DESKTOP_REMOTE_UNCREATE) {
+    apply_server_tree(job, file, root, cancel, error);
+    return;
+  }
+  if (job->op == DESKTOP_REMOTE_MOVE && !real_parents(file, root, cancel, error)) {
     return;
   }
   if (job->op == DESKTOP_REMOTE_TRASH) {
@@ -1101,8 +1096,12 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
     }
     g_autoptr(GFile) target = g_file_get_child(directory, job->target_name);
     g_autofree char *relative = server_link_path(root, directory, path);
-    if (recheck_source(job, file, cancel, error)) {
-      g_file_make_symbolic_link(target, relative, cancel, error);
+    if (real_parents(target, root, cancel, error) &&
+        recheck_source(job, file, cancel, error)) {
+      if (g_file_make_symbolic_link(target, relative, cancel, error)) {
+        job->output = g_object_ref(target);
+        record_output(job, target, "link", relative);
+      }
     }
     return;
   }
@@ -1124,6 +1123,10 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
     return;
   }
   g_autoptr(GFile) target = g_file_get_child(directory, name);
+  g_autoptr(GFile) destination_root = g_mount_get_root(mount);
+  if (!real_parents(target, destination_root, cancel, error)) {
+    return;
+  }
   if (!remote_available(target, cancel, error)) {
     job->conflict = g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_EXISTS);
     job->mergeable = job->conflict && !g_file_equal(target, file) &&
@@ -1136,6 +1139,9 @@ static void between_servers(NetworkJob *job, GFile *file, GFile *root,
     }
     job->conflict = FALSE;
     g_clear_error(error);
+  }
+  if (!job->merge && !job->replace) {
+    job->output = g_object_ref(target);
   }
   const gboolean moving = job->op == DESKTOP_REMOTE_MOVE;
   if (moving && !(job->merge && job->mergeable)) {
@@ -1319,7 +1325,8 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
   g_autoptr(GFile) root = g_mount_get_root(mount);
   if (job->op == DESKTOP_REMOTE_COPY || job->op == DESKTOP_REMOTE_MOVE ||
       job->op == DESKTOP_REMOTE_DELETE || job->op == DESKTOP_REMOTE_TRASH ||
-      job->op == DESKTOP_REMOTE_CHMOD || job->op == DESKTOP_REMOTE_LINK) {
+      job->op == DESKTOP_REMOTE_CHMOD || job->op == DESKTOP_REMOTE_LINK ||
+      job->op == DESKTOP_REMOTE_UNCREATE) {
     between_servers(job, file, root, cancel, error);
     return;
   }
@@ -1332,8 +1339,14 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
   }
   g_autoptr(GFile) target =
       g_file_get_child(directory, job->target_name ? job->target_name : job->name);
+  if (!real_parents(target, root, cancel, error)) {
+    return;
+  }
+  if (!job->merge && !job->replace && job->op != DESKTOP_MOVE_TO_SERVER) {
+    job->output = g_object_ref(target);
+  }
   if (job->op == DESKTOP_REMOTE_MKDIR) {
-    g_file_make_directory(target, cancel, error);
+    prepare_folder(job, target, cancel, error);
     return;
   }
   if (!remote_available(target, cancel, error)) {
@@ -1359,6 +1372,8 @@ static void change_remote(NetworkJob *job, GFile *file, GMount *mount,
         g_file_create(target, G_FILE_CREATE_NONE, cancel, error);
     if (out) {
       g_output_stream_close(G_OUTPUT_STREAM(out), cancel, error);
+      g_autoptr(GChecksum) empty = g_checksum_new(G_CHECKSUM_SHA256);
+      record_output(job, target, "file", g_checksum_get_string(empty));
     }
     return;
   }
@@ -1408,7 +1423,23 @@ static void browse_worker(GTask *task, gpointer source, gpointer data,
       return;
     }
     if (job->op != DESKTOP_MOUNTED_BROWSE) {
+      if (!job->merge && !job->replace &&
+          (job->op == DESKTOP_REMOTE_COPY || job->op == DESKTOP_UPLOAD ||
+           job->op == DESKTOP_REMOTE_MKDIR || job->op == DESKTOP_REMOTE_CREATE ||
+           job->op == DESKTOP_REMOTE_LINK || job->op == DESKTOP_REMOTE_UNCREATE)) {
+        job->manifest = g_ptr_array_new_with_free_func(g_free);
+      }
       change_remote(job, file, mount, cancel, &error);
+      // A successful mutation remains successful if the server cannot supply a
+      // receipt. Without one, the client must not offer an inverse.
+      if (!error && job->output) {
+        g_autoptr(GFileInfo) info =
+            g_file_query_info(job->output, REVISION_INFO,
+                              G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, NULL);
+        if (info) {
+          record_server_change(job, job->output, info, -1);
+        }
+      }
       if (error) {
         g_task_return_error(task, error);
       } else {
@@ -1547,7 +1578,8 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
          op == DESKTOP_REMOTE_COPY || op == DESKTOP_MOVE_TO_LOCAL ||
          op == DESKTOP_DOWNLOAD || op == DESKTOP_VERIFY_DOWNLOAD ||
          op == DESKTOP_VERIFY_REMOTE_COPY || op == DESKTOP_REMOTE_CHMOD ||
-         op == DESKTOP_REMOTE_LINK || op == DESKTOP_REMOTE_RESOLVE)) {
+         op == DESKTOP_REMOTE_LINK || op == DESKTOP_REMOTE_RESOLVE ||
+         op == DESKTOP_REMOTE_UNCREATE)) {
       expected = checked_text(r, location.heap->items[1], 64);
       if (!expected || strlen(expected) != 64 ||
           strspn(expected, "0123456789abcdef") != 64) {
@@ -1611,11 +1643,20 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
       }
       option = option.heap->items[0];
     }
-    if ((op == DESKTOP_REMOTE_LINK || op == DESKTOP_REMOTE_RESOLVE) && !job->expected) {
+    if ((op == DESKTOP_REMOTE_LINK || op == DESKTOP_REMOTE_RESOLVE ||
+         op == DESKTOP_REMOTE_UNCREATE) &&
+        !job->expected) {
       free_network_job(job);
       return status(r, "invalid", "Expected a server revision");
     }
-    if (op == DESKTOP_REMOTE_LINK) {
+    if (op == DESKTOP_REMOTE_UNCREATE) {
+      job->digest = checked_text(r, option, 64);
+      if (!job->digest || strlen(job->digest) != 64 ||
+          strspn(job->digest, "0123456789abcdef") != 64) {
+        free_network_job(job);
+        return status(r, "invalid", "Invalid server contents digest");
+      }
+    } else if (op == DESKTOP_REMOTE_LINK) {
       if (option.type != ZX_ARRAY || option.heap->length != 2 ||
           !(job->name = checked_text(r, option.heap->items[0], 8192)) ||
           network_kind(job->name) != NETWORK_SERVER ||
@@ -1627,6 +1668,17 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
                       "Select a mounted destination and a single link name");
       }
     } else if (op == DESKTOP_REMOTE_CHMOD) {
+      if (option.type == ZX_ARRAY && option.heap->length == 2) {
+        ZxValue files = option.heap->items[1];
+        if (files.type != ZX_NUMBER || !(files.number >= 0 && files.number <= 0777 &&
+                                         files.number == (int)files.number)) {
+          free_network_job(job);
+          return status(r, "invalid", "Invalid enclosed file permissions");
+        }
+        job->recursive = TRUE;
+        job->file_mode = (guint32)files.number;
+        option = option.heap->items[0];
+      }
       if (!job->expected || option.type != ZX_NUMBER ||
           !(option.number >= 0 && option.number <= 0777 &&
             option.number == (int)option.number)) {
@@ -1792,8 +1844,11 @@ static ZxValue network_request(Desktop *desktop, DesktopCommand op, ZxValue loca
         }
         return conflict;
       }
-      return gio_error(r, error);
+      ZxValue failure = gio_error(r, error);
+      publish_changes(r, failure, finished);
+      return failure;
     }
+    publish_changes(r, reply, finished);
     if (finished->excerpt) {
       put(r, reply, "text", zx_utf8(r, finished->excerpt));
     }

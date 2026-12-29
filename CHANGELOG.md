@@ -4,7 +4,7 @@
 
 - Report disk usage and symbolic link lengths when supplied by a mounted server.
 - Check selected server items for changes before renames, removal and transfers.
-- Read Unix ownership and change permissions on supported mounted servers.
+- Change permissions recursively and verify undo of created files, copies and other changes on mounted servers.
 - Allow direct transfers of new files to, from and between mounted servers.
 - Receive supported server addresses in desktop file manager requests and identify server mounts with local FUSE paths.
 - Set the default desktop application for a known file type from a server document.

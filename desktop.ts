@@ -1,7 +1,14 @@
 import type { ImageHandle } from "ziran";
 import { desktop_request, desktop_capabilities, desktop_activity } from "./client.c";
 
+export type NetworkChange = {
+  uri: string;
+  revision: string;
+  previousMode?: number;
+  digest?: string;
+};
 export type DesktopError = {
+  changes?: NetworkChange[];
   ok: false;
   error:
     | "unsupported"
@@ -106,7 +113,14 @@ export type NetworkRequest =
       destination: string;
       name: string;
     }
-  | { op: "chmodRemote"; uri: string; mode: number; expected: string }
+  | {
+      op: "chmodRemote";
+      uri: string;
+      mode: number;
+      fileMode?: number;
+      expected: string;
+    }
+  | { op: "removeCreatedRemote"; uri: string; expected: string; digest: string }
   | { op: "renameRemote"; uri: string; name: string; expected?: string }
   | { op: "openRemote"; uri: string; handler?: string }
   | {
@@ -144,6 +158,7 @@ export type NetworkRequest =
     }
   | { op: "cancelNetwork" };
 export type NetworkState = {
+  changes?: NetworkChange[];
   ok: true;
   pending: boolean;
   locations: NetworkLocation[];

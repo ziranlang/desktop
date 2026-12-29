@@ -199,6 +199,9 @@ static int operation(zx_value op) {
   if (zxv_equal(op, zxv_string("createRemoteFolder"))) {
     return DESKTOP_REMOTE_MKDIR;
   }
+  if (zxv_equal(op, zxv_string("removeCreatedRemote"))) {
+    return DESKTOP_REMOTE_UNCREATE;
+  }
   if (zxv_equal(op, zxv_string("resolveRemote"))) {
     return DESKTOP_REMOTE_RESOLVE;
   }
@@ -373,6 +376,11 @@ zx_value desktop_request(zx_value request) {
           return failure("invalid", "Invalid network page size");
         }
       }
+    } else if (op == DESKTOP_REMOTE_UNCREATE) {
+      option = zxv_get(request, zxv_string("digest"));
+      if (!text(option, 64) || zxv_length(option) != 64) {
+        return failure("invalid", "Expected the original contents digest");
+      }
     } else if (op == DESKTOP_REMOTE_LINK) {
       zx_value name = zxv_get(request, zxv_string("name"));
       zx_value destination = zxv_get(request, zxv_string("destination"));
@@ -387,6 +395,17 @@ zx_value desktop_request(zx_value request) {
       double mode = zxv_is_number(option) ? zxv_as_number(option) : -1;
       if (!(mode >= 0 && mode <= 0777 && mode == (int)mode)) {
         return failure("invalid", "Expected server permission bits");
+      }
+      zx_value files = zxv_get(request, zxv_string("fileMode"));
+      if (!zxv_equal(files, zxv_undefined())) {
+        double value = zxv_is_number(files) ? zxv_as_number(files) : -1;
+        if (!(value >= 0 && value <= 0777 && value == (int)value)) {
+          return failure("invalid", "Expected enclosed file permissions");
+        }
+        zx_value pair = zxv_array();
+        zxv_set(pair, zxv_number(0), option);
+        zxv_set(pair, zxv_number(1), files);
+        option = pair;
       }
     } else if (op == DESKTOP_REMOTE_OPEN) {
       option = zxv_get(request, zxv_string("handler"));
@@ -415,7 +434,8 @@ zx_value desktop_request(zx_value request) {
       }
     }
     int require_revision = op == DESKTOP_REMOTE_CHMOD || op == DESKTOP_REMOTE_LINK ||
-                           op == DESKTOP_REMOTE_RESOLVE;
+                           op == DESKTOP_REMOTE_RESOLVE ||
+                           op == DESKTOP_REMOTE_UNCREATE;
     if (op == DESKTOP_REMOTE_RENAME || op == DESKTOP_REMOTE_DELETE ||
         op == DESKTOP_REMOTE_TRASH || op == DESKTOP_REMOTE_MOVE ||
         op == DESKTOP_REMOTE_COPY || op == DESKTOP_MOVE_TO_LOCAL ||
@@ -642,6 +662,32 @@ zx_value desktop_request(zx_value request) {
   }
   if (!object(reply)) {
     return failure("protocol", "Invalid desktop response");
+  }
+  if (op == DESKTOP_NETWORK_POLL || op >= DESKTOP_MOUNTED_BROWSE) {
+    zx_value changes = zxv_get(reply, zxv_string("changes"));
+    if (!zxv_equal(changes, zxv_undefined())) {
+      if (!zxv_is_array(changes) || zxv_length(changes) > 16384) {
+        return failure("protocol", "Invalid server changes");
+      }
+      for (int i = 0; i < zxv_length(changes); i++) {
+        zx_value item = zxv_get(changes, zxv_number(i));
+        if (!object(item)) {
+          return failure("protocol", "Invalid server change");
+        }
+        zx_value mode = zxv_get(item, zxv_string("previousMode"));
+        zx_value revision = zxv_get(item, zxv_string("revision"));
+        zx_value digest = zxv_get(item, zxv_string("digest"));
+        double bits = zxv_is_number(mode) ? zxv_as_number(mode) : -1;
+        if (!text(zxv_get(item, zxv_string("uri")), 8192) || !text(revision, 64) ||
+            zxv_length(revision) != 64 ||
+            (!zxv_equal(mode, zxv_undefined()) &&
+             !(bits >= 0 && bits <= 0777 && bits == (int)bits)) ||
+            (!zxv_equal(digest, zxv_undefined()) &&
+             (!text(digest, 64) || zxv_length(digest) != 64))) {
+          return failure("protocol", "Invalid server change");
+        }
+      }
+    }
   }
   zx_value ok = zxv_get(reply, zxv_string("ok"));
   if (zxv_equal(ok, zxv_boolean(0)) &&

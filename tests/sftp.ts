@@ -166,3 +166,73 @@ for (const name of ["cycle", "missing", "outside"]) {
     throw "Resolved invalid link " + name;
   }
 }
+
+const tree = requireEntry("Nested folder");
+success({ op: "createRemoteFile", uri: tree.uri, name: ".hidden" });
+success({ op: "createRemoteFolder", uri: tree.uri, name: "child" });
+const treeNow = requireEntry(tree.name);
+const rec: NetworkRequest = {
+  op: "chmodRemote",
+  uri: treeNow.uri,
+  expected: treeNow.revision,
+  mode: 0o751,
+  fileMode: 0o641
+};
+if (
+  run({ ...rec, fileMode: 0o1000 }).ok ||
+  run({ ...rec, uri: doc.uri, expected: doc.revision }).ok
+) {
+  throw "Unsafe recursion";
+}
+const edits = success(rec).changes;
+if (
+  !edits ||
+  edits.length !== 3 ||
+  edits[2].uri !== tree.uri ||
+  requireEntry(doc.name).mode !== 0o600
+) {
+  throw JSON.stringify(edits);
+}
+for (let i = edits.length - 1; i >= 0; --i) {
+  const edit = edits[i];
+  if (edit.previousMode === undefined || edit.uri.endsWith("/other")) {
+    throw "Edited link";
+  }
+  const reverse = success({
+    op: "chmodRemote",
+    uri: edit.uri,
+    expected: edit.revision,
+    mode: edit.previousMode
+  });
+  if (
+    reverse.changes?.[0].previousMode !==
+    (edit.uri.endsWith("/.hidden") ? 0o641 : 0o751)
+  ) {
+    throw JSON.stringify(reverse);
+  }
+}
+const copied = success({
+  op: "copyRemote",
+  uri: tree.uri,
+  expected: requireEntry(tree.name).revision,
+  destination: folder,
+  name: "Undo tree"
+});
+const created = copied.changes?.[0];
+if (!created?.digest) {
+  throw "Missing copy digest";
+}
+const uncreate: NetworkRequest = {
+  op: "removeCreatedRemote",
+  uri: created.uri,
+  expected: created.revision,
+  digest: created.digest
+};
+if (run({ ...uncreate, digest: tree.revision }).ok) {
+  throw "Ignored digest";
+}
+success(uncreate);
+if (entries().some((item) => item.name === "Undo tree") || run(uncreate).ok) {
+  throw "Reused undo";
+}
+console.log("SFTP recursive modes, inverse modes and guarded undo passed");

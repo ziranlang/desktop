@@ -666,3 +666,61 @@ if (!run({ op: "deleteRemote", uri: entry.uri, expected: entry.revision }).ok) {
   throw "Cannot remove empty file";
 }
 console.log("WebDAV transfer, move, recursive deletion and conflict checks passed");
+
+const copyTree = run({
+  op: "copyRemote",
+  uri: docs,
+  destination: root,
+  name: "Undo copy"
+});
+const savedTree = copyTree.changes?.[0];
+if (!copyTree.ok || !savedTree?.digest) {
+  throw JSON.stringify(copyTree);
+}
+const inverse: NetworkRequest = {
+  op: "removeCreatedRemote",
+  uri: savedTree.uri,
+  expected: savedTree.revision,
+  digest: savedTree.digest
+};
+if (
+  !run({ op: "createRemoteFile", uri: savedTree.uri, name: "unrelated.txt" }).ok ||
+  run(inverse).ok
+) {
+  throw "Removed a modified folder";
+}
+const protectedItems = run({ op: "browseMounted", uri: savedTree.uri });
+if (!protectedItems.ok || protectedItems.locations.length !== 2) {
+  throw JSON.stringify(protectedItems);
+}
+const fresh = run({ op: "browseMounted", uri: root });
+if (!fresh.ok) {
+  throw fresh.message;
+}
+const revision = fresh.locations.find((item) => item.name === "Undo copy")?.revision;
+if (!revision || run({ ...inverse, expected: revision }).ok) {
+  throw "Ignored unrelated file";
+}
+if (!run({ op: "deleteRemote", uri: savedTree.uri, expected: revision }).ok) {
+  throw "Could not clean fixture";
+}
+const retryCopy = run({
+  op: "copyRemote",
+  uri: docs,
+  destination: root,
+  name: "Second copy"
+});
+const retry = retryCopy.changes?.[0];
+if (!retry?.digest) {
+  throw JSON.stringify(retryCopy);
+}
+const removed = run({
+  op: "removeCreatedRemote",
+  uri: retry.uri,
+  expected: retry.revision,
+  digest: retry.digest
+});
+if (!removed.ok || run({ op: "browseMounted", uri: retry.uri }).ok) {
+  throw JSON.stringify(removed);
+}
+console.log("WebDAV guarded copy undo and unrelated content protection passed");
