@@ -94,6 +94,8 @@ if (desktopCapabilities().devices) {
 
 When GIO supplies a volume UUID, the device carries that `uuid` both before and after mounting. Use it to remember display preferences across sessions. Only `id` identifies a live target for a device action.
 
+Items with `canEject` may include `stop`, which says what ejecting does to the drive: `remove` powers it off, `disconnect`, `stop` and `lock` match GIO's drive types, and a missing value means a plain eject. GIO offers this for drives connected after its monitor started. `tests/removable.sh` checks both kinds with a private disk service, without touching a real disk.
+
 Call `desktopDevice` with `mount`, `unmount` or `eject` and a current device ID.
 IDs belong to live monitor objects. Enumerate again after a change. `connect`
 takes a network `uri` using SMB, SFTP, FTP, FTPS, DAV, DAVS, AFP or NFS.
