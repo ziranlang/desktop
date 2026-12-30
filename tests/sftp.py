@@ -11,7 +11,12 @@ from desktop_workers import supervise_workers
 
 if [name for _, name in socket.if_nameindex()] != ['lo']:
     raise RuntimeError('Use tests/sftp.sh to isolate the network')
-with tempfile.TemporaryDirectory() as work, supervise_workers():
+# sshd checks every ancestor of the authorization file up to the account home.
+# Keep that file under a private directory there, away from shared /tmp.
+account = pwd.getpwuid(os.getuid())
+with (tempfile.TemporaryDirectory() as work,
+      tempfile.TemporaryDirectory(dir=account.pw_dir, prefix='.sftp-test-') as auth,
+      supervise_workers()):
     home = Path(work)
     share = home / 'share'
     share.mkdir()
@@ -25,7 +30,9 @@ with tempfile.TemporaryDirectory() as work, supervise_workers():
     for key in ('host', 'client'):
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', home / key], check=True)
     port = 2222
-    user = pwd.getpwuid(os.getuid()).pw_name
+    user = account.pw_name
+    authorized = Path(auth) / "authorized_keys"
+    authorized.write_bytes((home / "client.pub").read_bytes())
     (home / 'known_hosts').write_text(f'[127.0.0.1]:{port} ' + (home / 'host.pub').read_text())
     (home / 'config').write_text(f'''Host *
     BatchMode yes
@@ -43,7 +50,7 @@ with tempfile.TemporaryDirectory() as work, supervise_workers():
 Port {port}
 PidFile {home}/server.pid
 HostKey {home}/host
-AuthorizedKeysFile {home}/client.pub
+AuthorizedKeysFile "{authorized}"
 AuthenticationMethods publickey
 AllowUsers {user}
 DisableForwarding yes
